@@ -1,0 +1,456 @@
+"""The export command: company choice, the whole archive with fakes, exit codes, the plan and the tar output."""
+
+import hashlib
+import io
+import json
+import tarfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+from pymongo import errors as mongo_errors
+
+from apiserver.bll.event.event_common import EventType
+from apiserver.database.model.audit import AuditEvent
+from apiserver.database.model.auth import AuthUser
+from apiserver.database.model.datachunk import Datachunk, DatachunkState
+from apiserver.database.model.model import Model
+from apiserver.database.model.project import Project
+from apiserver.database.model.repository import Repository
+from apiserver.database.model.task.task import Artifact, Execution, ParamsItem, Script, Task, TaskStatus
+from apiserver.database.model.user_access import UserAccess
+from apiserver.export import cli, layout
+from apiserver.export.cli import ExportOptions, ExportSources, GitAccess, execute, plan_export, run_export
+from apiserver.export.errors import DatastoreUnreachable
+from apiserver.export.sinks import DirectorySink
+from apiserver.tests.db import ensure_db
+from apiserver.tests.export_support import FakeObjectReader, dvc_version, new_id
+
+ensure_db()
+
+NOW = datetime(2026, 12, 2, 8, 30, 0, tzinfo=timezone.utc)
+MODELS = (AuthUser, Project, Task, Repository, Datachunk, Model, AuditEvent, UserAccess)
+
+
+@pytest.fixture
+def company():
+    company_id = f"c-cli-{new_id()}"
+    yield company_id
+    for model in MODELS:
+        model.objects(company=company_id).delete()
+
+
+class NoGit(GitAccess):
+    pass
+
+
+def sources(company: str, **overrides) -> ExportSources:
+    fields = {
+        "reader": FakeObjectReader({}),
+        "events": lambda c, kind, task_id: [],
+        "companies": lambda: [company],
+        "git_for": lambda repository: NoGit(),
+        "check_buckets": lambda: None,
+        "server_version": "9.9.9",
+        "api_level": "2.99",
+    }
+    fields.update(overrides)
+    return ExportSources(**fields)
+
+
+def run(tmp_path: Path, ctx: ExportSources, **options) -> tuple[Path, cli.Outcome]:
+    root = tmp_path / "out"
+    outcome = run_export(ctx, ExportOptions(**options), lambda top: DirectorySink(root), now=lambda: NOW)
+    return root, outcome
+
+
+def seed_project(company: str, name: str = "demo") -> Project:
+    project = Project(
+        id=new_id(),
+        company=company,
+        name=name,
+        basename=name,
+        created=datetime(2026, 1, 1),
+        last_update=datetime(2026, 1, 1),
+    )
+    project.save()
+    return project
+
+
+def seed_task(company: str, project_id: str | None, **fields) -> Task:
+    task = Task(
+        id=fields.pop("id", new_id()),
+        company=company,
+        user="u1",
+        name=fields.pop("name", "train"),
+        type="training",
+        status=fields.pop("status", TaskStatus.completed),
+        created=datetime(2026, 1, 2),
+        project=project_id,
+        **fields,
+    )
+    task.save()
+    return task
+
+
+def seed_user(company: str) -> AuthUser:
+    user = AuthUser(
+        id="u1", name="Ada", email="ada@example.test", role="user", company=company, created=datetime(2026, 1, 1)
+    )
+    user.id = new_id()
+    user.save()
+    return user
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file() and not p.is_symlink()}
+
+
+def links(root: Path) -> list[str]:
+    return [str(p.relative_to(root)) for p in root.rglob("*") if p.is_symlink()]
+
+
+# ---- the choice of the company (V-1) -------------------------------------------------------------------------------
+
+
+def test_two_companies_need_the_company_flag(tmp_path):
+    made = []
+    ctx = sources("a", companies=lambda: ["a", "b"])
+    outcome = run_export(
+        ctx, ExportOptions(), lambda top: made.append(top) or DirectorySink(tmp_path / "x"), now=lambda: NOW
+    )
+    assert outcome.code == 2
+    assert "a" in outcome.messages[0] and "b" in outcome.messages[0] and "--company" in outcome.messages[0]
+    assert made == []  # nothing was written
+
+
+def test_with_the_company_flag_the_named_company_is_exported(tmp_path, company):
+    seed_project(company, "mine")
+    ctx = sources(company, companies=lambda: [company, "other-company"])
+    root, outcome = run(tmp_path, ctx, company=company)
+    assert outcome.code == 0
+    assert yaml.safe_load((root / "export.yaml").read_bytes())["company"] == company
+
+
+def test_an_unknown_company_is_refused(tmp_path, company):
+    root, outcome = run(tmp_path, sources(company), company="nope")
+    assert outcome.code == 2 and "nope" in outcome.messages[0]
+    assert not root.exists()
+
+
+# ---- the whole archive ---------------------------------------------------------------------------------------------
+
+
+def seeded(company: str) -> dict:
+    """A project with a finished run (metrics, log, plot, artifact, diff), a run in progress and a free model."""
+    project = seed_project(company)
+    seed_user(company)
+    payload = b"artifact bytes"
+    task_id = new_id()
+    chunk = Datachunk(
+        id=new_id(),
+        company=company,
+        task=task_id,
+        kind="artifact",
+        bucket="artifact",
+        key=f"{project.id}/{task_id}/out.bin",
+        name="out.bin",
+        size=len(payload),
+        sha256=hashlib.sha256(payload).hexdigest(),
+        state=DatachunkState.stored,
+        created=datetime(2026, 1, 2),
+        stored=datetime(2026, 1, 2),
+    ).save()
+    done = seed_task(
+        company,
+        project.id,
+        id=task_id,
+        script=Script(repository="https://u:hunter2@git.example.org/team/code.git", diff="--- a\n+++ b\n"),
+        execution=Execution(
+            artifacts={
+                "result": Artifact(
+                    key="result",
+                    type="file",
+                    uri=f"datachunk://artifact/{task_id}/out.bin",
+                    hash="",
+                    content_size=0,
+                    timestamp=0,
+                )
+            }
+        ),
+    )
+    running = seed_task(company, project.id, name="running", status=TaskStatus.in_progress)
+    events = {
+        (EventType.metrics_scalar, task_id): [
+            {"metric": "loss", "variant": "train", "iter": i, "value": 1.0 / (i + 1), "timestamp": 1000 + i}
+            for i in range(3)
+        ],
+        (EventType.task_log, task_id): [{"msg": "hello\n", "level": "info", "timestamp": 1000}],
+        (EventType.metrics_plot, task_id): [{"metric": "roc", "variant": "a", "iter": 0, "plot_str": '{"data": []}'}],
+    }
+    return {
+        "project": project,
+        "done": done,
+        "running": running,
+        "chunk": chunk,
+        "payload": payload,
+        "events": events,
+        "reader": FakeObjectReader({("artifact", chunk.key): payload}),
+    }
+
+
+def test_the_whole_archive_has_every_section_and_every_path_has_a_pattern(tmp_path, company):
+    data = seeded(company)
+    ctx = sources(
+        company,
+        reader=data["reader"],
+        events=lambda c, kind, task_id: data["events"].get((kind, task_id), []),
+    )
+    root, outcome = run(tmp_path, ctx)
+    assert outcome.code == 0, outcome.messages
+    files = tree(root) | {path: b"" for path in links(root)}
+    assert "README.md" in files and "export.yaml" in files and "SHA256SUMS" in files and "users.yaml" in files
+    assert "audit.jsonl" not in files  # not asked for
+    run_dir = f"projects/demo/runs/train__{data['done'].id}"
+    for expected in ("run.yaml", "uncommitted.patch", "console.log", "metrics/loss/train.csv", "plots/roc/a_0.json"):
+        assert f"{run_dir}/{expected}" in files, expected
+    assert f"{run_dir}/artifacts/result/out.bin" in links(root)
+    unmatched = [path for path in files if not layout.matches(path)]
+    assert unmatched == []  # V-19: only paths the layout names are written
+    assert (root / run_dir / "artifacts/result/out.bin").read_bytes() == data["payload"]
+
+
+def test_export_yaml_holds_the_documented_fields_and_the_run_in_progress(tmp_path, company):
+    data = seeded(company)
+    ctx = sources(company, reader=data["reader"], events=lambda c, kind, tid: data["events"].get((kind, tid), []))
+    root, _ = run(tmp_path, ctx)
+    info = yaml.safe_load((root / "export.yaml").read_bytes())
+    assert info["format_version"] == 1
+    assert info["server_version"] == "9.9.9" and info["api_level"] == "2.99"
+    assert info["started"] == "2026-12-02T08:30:00Z" and info["ended"] == "2026-12-02T08:30:00Z"
+    assert info["with_audit"] is False
+    assert info["counts"]["runs"] == 2 and info["counts"]["projects"] == 1 and info["counts"]["users"] == 1
+    assert info["counts"]["artifacts"] == 1 and info["counts"]["plots"] == 1 and info["counts"]["log_lines"] == 1
+    assert info["in_progress"] == [{"run_id": data["running"].id, "name": "running"}]
+    assert info["skipped"] == []
+
+
+def test_the_password_in_a_repository_url_is_nowhere_in_the_archive(tmp_path, company):
+    data = seeded(company)
+    ctx = sources(company, reader=data["reader"], events=lambda c, kind, tid: data["events"].get((kind, tid), []))
+    root, _ = run(tmp_path, ctx)
+    assert not [path for path, body in tree(root).items() if b"hunter2" in body]
+
+
+def test_audit_is_written_only_with_the_flag(tmp_path, company):
+    seed_project(company)
+    AuditEvent(company=company, ts=datetime(2026, 1, 1), actor="u1", action="login", detail={"token": "T"}).save()
+    root, outcome = run(tmp_path, sources(company), with_audit=True)
+    assert outcome.code == 0
+    lines = (root / "audit.jsonl").read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["detail"] == {"token": "<redacted>"}
+    assert yaml.safe_load((root / "export.yaml").read_bytes())["with_audit"] is True
+
+
+def test_runs_without_a_project_go_to_a_placeholder_project(tmp_path, company):
+    task = seed_task(company, None)
+    root, _ = run(tmp_path, sources(company))
+    assert (root / "projects/_no_project/runs" / f"train__{task.id}" / "run.yaml").is_file()
+
+
+def test_a_model_no_run_uses_is_written_under_its_project(tmp_path, company):
+    project = seed_project(company)
+    seed_task(company, project.id)
+    Model(
+        id=new_id(),
+        company=company,
+        user="u1",
+        name="free",
+        created=datetime(2026, 1, 1),
+        project=project.id,
+        uri="s3://elsewhere/m",
+        ready=True,
+    ).save()
+    root, _ = run(tmp_path, sources(company))
+    assert list((root / "projects/demo/models").glob("free__*/model.yaml"))
+
+
+def test_dataset_versions_a_run_used_are_exported_through_the_cli(tmp_path, company):
+    prefix = f"{company}/team/ds"
+    stored, listing = dvc_version(prefix, {"a.txt": b"alpha\n"})
+    Repository(
+        id=new_id(),
+        company=company,
+        key="github.com/team/ds",
+        host="github.com",
+        path="team/ds",
+        name="ds",
+        reference="ds",
+        roles=["dataset"],
+        owner="admin",
+    ).save()
+    project = seed_project(company)
+    params = {
+        "Datasets": {
+            f"d/{key}": ParamsItem(section="Datasets", name=f"d/{key}", value=value)
+            for key, value in {
+                "kind": "dvc",
+                "repo": "https://github.com/team/ds",
+                "commit": "c1",
+                "content_hash": listing,
+                "storage": "s3",
+            }.items()
+        }
+    }
+    seed_task(company, project.id, hyperparams=params)
+    reader = FakeObjectReader({("dataset", key): body for key, body in stored.items()})
+    root, outcome = run(tmp_path, sources(company, reader=reader))
+    assert outcome.code == 0
+    assert (root / "datasets/ds/versions/c1/data/a.txt").read_bytes() == b"alpha\n"
+
+
+# ---- exit codes (V-18) ---------------------------------------------------------------------------------------------
+
+
+def test_a_missing_object_is_skipped_and_the_exit_code_stays_zero(tmp_path, company):
+    data = seeded(company)
+    ctx = sources(company, reader=FakeObjectReader({}), events=lambda c, kind, tid: data["events"].get((kind, tid), []))
+    root, outcome = run(tmp_path, ctx)
+    assert outcome.code == 0
+    skipped = yaml.safe_load((root / "export.yaml").read_bytes())["skipped"]
+    assert len(skipped) == 1 and "missing" in skipped[0]["reason"]
+
+
+def test_one_run_that_fails_unexpectedly_is_skipped_and_the_rest_is_kept(tmp_path, company):
+    data = seeded(company)
+    bad = data["done"].id
+
+    def events(c, kind, task_id):
+        if task_id == bad:
+            raise ValueError("boom")
+        return []
+
+    root, outcome = run(tmp_path, sources(company, events=events))
+    assert outcome.code == 0
+    skipped = yaml.safe_load((root / "export.yaml").read_bytes())["skipped"]
+    assert skipped == [{"item": f"run {bad}", "reason": "ValueError: boom"}]
+    assert (root / "users.yaml").is_file()
+
+
+def unreachable(*_):
+    raise DatastoreUnreachable("Elasticsearch cannot be reached: down")
+
+
+def test_an_unreachable_event_store_is_fatal(tmp_path, company):
+    seeded(company)
+    root, outcome = run(tmp_path, sources(company, events=unreachable))
+    assert outcome.code == 2 and "Elasticsearch" in outcome.messages[-1]
+    assert not (root / "export.yaml").exists()
+
+
+def test_an_unreachable_object_store_is_fatal_before_anything_is_written(tmp_path, company):
+    seed_project(company)
+    ctx = sources(company, check_buckets=lambda: unreachable())
+    root, outcome = run(tmp_path, ctx)
+    assert outcome.code == 2
+    assert not (root / "README.md").exists()
+
+
+def test_a_mongodb_outage_is_fatal(tmp_path, company, monkeypatch):
+    seed_project(company)
+
+    def down(*args, **kwargs):
+        raise mongo_errors.ServerSelectionTimeoutError("no server")
+
+    monkeypatch.setattr(cli, "write_users", down)
+    _, outcome = run(tmp_path, sources(company))
+    assert outcome.code == 2 and "MongoDB" in outcome.messages[-1]
+
+
+def test_an_existing_target_is_never_overwritten(tmp_path, company, capsys):
+    target = tmp_path / "x.tar.gz"
+    target.write_bytes(b"keep")
+    code = execute(sources(company), ExportOptions(out=str(target)))
+    assert code == 2 and target.read_bytes() == b"keep"
+    assert "exists" in capsys.readouterr().err
+
+
+def test_an_unwritable_target_is_fatal(tmp_path, company, capsys):
+    code = execute(sources(company), ExportOptions(out=str(tmp_path / "no-such-folder" / "x.tar.gz")))
+    assert code == 2
+    assert "cannot be written" in capsys.readouterr().err
+
+
+# ---- the tar output ------------------------------------------------------------------------------------------------
+
+
+def test_the_archive_is_a_tar_gz_with_one_top_folder_and_the_checksums_last(tmp_path, company):
+    seeded_data = seeded(company)
+    ctx = sources(
+        company, reader=seeded_data["reader"], events=lambda c, kind, tid: seeded_data["events"].get((kind, tid), [])
+    )
+    target = tmp_path / "out.tar.gz"
+    assert execute(ctx, ExportOptions(out=str(target))) == 0
+    with tarfile.open(target, "r:gz") as archive:
+        members = archive.getnames()
+    tops = {name.split("/")[0] for name in members}
+    assert len(tops) == 1 and tops.pop().startswith("cairnml-export-")
+    assert members[-1].endswith("/SHA256SUMS")
+
+
+def test_the_archive_goes_to_the_given_stream(company):
+    seed_project(company)
+    buffer = io.BytesIO()
+    assert execute(sources(company), ExportOptions(out="-"), stdout=buffer) == 0
+    assert tarfile.open(fileobj=io.BytesIO(buffer.getvalue()), mode="r:gz").getnames()[-1].endswith("/SHA256SUMS")
+
+
+# ---- the plan (V-16) -----------------------------------------------------------------------------------------------
+
+
+def test_the_plan_counts_distinct_contents_once_and_writes_nothing(tmp_path, company, capsys):
+    project = seed_project(company)
+    seed_task(company, project.id)
+    for name in ("a", "b"):
+        Datachunk(
+            id=new_id(),
+            company=company,
+            task=new_id(),
+            kind="artifact",
+            bucket="artifact",
+            key=name,
+            name=name,
+            size=100,
+            sha256="s" * 64,
+            state=DatachunkState.stored,
+            created=datetime(2026, 1, 1),
+            stored=datetime(2026, 1, 1),
+        ).save()
+    outcome, plan = plan_export(sources(company), ExportOptions(plan=True))
+    assert outcome.code == 0
+    assert plan.bytes_deduplicated == 100  # the same sha256 twice
+    assert plan.counts["runs"] == 1 and plan.counts["projects"] == 1
+    assert execute(sources(company), ExportOptions(plan=True, as_json=True), text_out=io.StringIO()) == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_plan_refuses_when_there_is_too_little_space(company):
+    Datachunk(
+        id=new_id(),
+        company=company,
+        task=new_id(),
+        kind="artifact",
+        bucket="artifact",
+        key="k",
+        name="k",
+        size=1000,
+        sha256="t" * 64,
+        state=DatachunkState.stored,
+        created=datetime(2026, 1, 1),
+        stored=datetime(2026, 1, 1),
+    ).save()
+    short, _ = plan_export(sources(company), ExportOptions(plan=True, free_bytes=1099))
+    enough, _ = plan_export(sources(company), ExportOptions(plan=True, free_bytes=1100))
+    assert short.code == 2 and "not enough free space" in short.messages[-1]
+    assert enough.code == 0
