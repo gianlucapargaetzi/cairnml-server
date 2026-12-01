@@ -9,7 +9,6 @@ be written or a datastore could not be reached, or the command was used wrongly.
 """
 
 import argparse
-import hashlib
 import io
 import json
 import sys
@@ -30,7 +29,8 @@ from apiserver.database.model.project import Project
 from apiserver.database.model.repository import Repository
 from apiserver.database.model.task.task import Task
 from apiserver.export import plan as plan_module
-from apiserver.export.datasets import export_datasets, versions_used
+from apiserver.bll.repository_storage import BUCKET as DATASET_BUCKET
+from apiserver.export.datasets import dvc_key, export_datasets, key_of, read_listing, versions_used
 from apiserver.export.errors import DatastoreUnreachable, ExportIntegrityError
 from apiserver.export.events_metrics import write_log, write_metrics
 from apiserver.export.events_plots import debug_refs, write_plots
@@ -39,7 +39,7 @@ from apiserver.export.objects import ObjectReader
 from apiserver.export.render_meta import write_audit, write_repositories, write_users
 from apiserver.export.render_runs import dump_yaml, write_project
 from apiserver.export.report import ExportReport
-from apiserver.export.sinks import DirectorySink, Sink, TarSink
+from apiserver.export.sinks import Sink, TarSink
 
 FORMAT_VERSION = 1
 NO_PROJECT = "_no_project"
@@ -334,32 +334,28 @@ def plan_export(ctx: ExportSources, options: ExportOptions) -> tuple[Outcome, pl
 
 def _dvc_objects(ctx: ExportSources, company: str) -> Iterator[tuple[str, int]]:
     """(md5, size) of every DVC object of the versions the runs recorded; versions that cannot be read are left out."""
-    from apiserver.export.datasets import dvc_key, parse_dvc_hash, read_listing
-    from apiserver.bll.repository_storage import BUCKET
-
+    used = versions_used(_all_runs_light(company))
     seen: set[str] = set()
     for repository in Repository.objects(company=company, roles="dataset"):
-        url = f"https://{repository.host}/{repository.path}"
-        prefix = f"{company}/{repository.path}"
         wanted = {
-            v.content_hash
-            for per_url in versions_used(_all_runs_light(company)).values()
-            for v in per_url.values()
-            if v.content_hash
+            version.content_hash
+            for url, commits in used.items()
+            if key_of(url) == key_of(f"https://{repository.host}/{repository.path}")
+            for version in commits.values()
+            if version.content_hash
         }
-        _ = url
+        prefix = f"{company}/{repository.path}"
         for content_hash in sorted(wanted):
             try:
-                _, md5 = parse_dvc_hash(content_hash)
-                entries = read_listing(ctx.reader, BUCKET, prefix, content_hash)
+                entries = read_listing(ctx.reader, DATASET_BUCKET, prefix, content_hash)
             except (ValueError, FileNotFoundError):
                 continue
-            for _, file_md5 in entries:
-                if file_md5 in seen:
+            for _, md5 in entries:
+                if md5 in seen:
                     continue
-                seen.add(file_md5)
+                seen.add(md5)
                 try:
-                    yield file_md5, ctx.reader.size(BUCKET, dvc_key(prefix, file_md5, False))
+                    yield md5, ctx.reader.size(DATASET_BUCKET, dvc_key(prefix, md5, False))
                 except FileNotFoundError:
                     continue
 
@@ -538,25 +534,3 @@ def main(argv: list[str] | None = None, real_stdout: BinaryIO | None = None) -> 
         if stdout is not None:
             stdout.flush()
     return code
-
-
-def sha256_of(path: Path) -> str:
-    """The sha256 of a file (used by tests and by export.sh's verification)."""
-    digest = hashlib.sha256()
-    with open(path, "rb") as source:
-        for block in iter(lambda: source.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-__all__ = [
-    "DirectorySink",
-    "ExportOptions",
-    "ExportSources",
-    "GitAccess",
-    "execute",
-    "main",
-    "pick_company",
-    "plan_export",
-    "run_export",
-]

@@ -104,7 +104,7 @@ def versions_used(tasks) -> dict[str, dict[str, UsedVersion]]:
     return found
 
 
-def _key_of(url: str) -> str:
+def key_of(url: str) -> str:
     """host/path in lower case, the same for https, ssh and scp-style spellings of one repository."""
     text = strip_userinfo(url.strip())
     if "://" in text:
@@ -289,7 +289,7 @@ def _export_dataset(
     """Write one dataset: its dataset-info.yaml, and each version the runs used or the newest commit has."""
     name = repository.reference or repository.name
     url = f"https://{repository.host}/{repository.path}"
-    used = versions.get(_key_of(url), {})
+    used = versions.get(key_of(url), {})
     sorted_used = sorted(used.items())
     storage = next((v.storage for _, v in sorted_used if v.storage), "") or STORAGE_S3
     folder = dataset_dir(name)
@@ -325,7 +325,7 @@ def export_datasets(
     """
     index: dict[str, dict[str, UsedVersion]] = {}
     for url, commits in versions.items():
-        bucket = index.setdefault(_key_of(url), {})
+        bucket = index.setdefault(key_of(url), {})
         for commit, used in commits.items():
             bucket.setdefault(commit, used)
     taken: set[str] = set()

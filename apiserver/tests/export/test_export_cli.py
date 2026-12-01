@@ -486,3 +486,37 @@ def test_without_the_switch_the_first_query_does_create_the_collection():
         assert probe._meta["collection"] in database.list_collection_names()
     finally:
         database.drop_collection(probe._meta["collection"])
+
+
+def test_the_plan_counts_the_dataset_objects_a_run_recorded_once(company):
+    stored, listing = dvc_version(
+        f"{company}/team/ds", {"a.txt": b"alpha\n", "copy.txt": b"alpha\n", "b.txt": b"beta!\n"}
+    )
+    Repository(
+        id=new_id(),
+        company=company,
+        key="github.com/team/ds",
+        host="github.com",
+        path="team/ds",
+        name="ds",
+        reference="ds",
+        roles=["dataset"],
+        owner="admin",
+    ).save()
+    params = {
+        "Datasets": {
+            f"d/{key}": ParamsItem(section="Datasets", name=f"d/{key}", value=value)
+            for key, value in {
+                "kind": "dvc",
+                "repo": "https://github.com/team/ds.git",
+                "commit": "c1",
+                "content_hash": listing,
+                "storage": "s3",
+            }.items()
+        }
+    }
+    seed_task(company, seed_project(company).id, hyperparams=params)
+    reader = FakeObjectReader({("dataset", key): body for key, body in stored.items()})
+    _, plan = plan_export(sources(company, reader=reader), ExportOptions(plan=True))
+    assert plan.bytes_deduplicated == len(b"alpha\n") + len(b"beta!\n")  # alpha is one object, listed twice
+    assert plan.counts["distinct_files"] == 2
