@@ -31,6 +31,14 @@ def strip_userinfo(url: str) -> str:
     return _USERINFO.sub(r"\1", url, count=1)
 
 
+_USERINFO_IN_TEXT = re.compile(r"((?:https?|ssh)://)[^/\s@]*@")
+
+
+def strip_userinfo_in_text(text: str) -> str:
+    """The text with ``user:password@`` removed from every http, https and ssh URL inside it."""
+    return _USERINFO_IN_TEXT.sub(r"\1", text)
+
+
 def repository_reference(url: str) -> dict | None:
     """host, owner and repo of an https, ssh:// or scp-style repository URL, or None for any other form."""
     stripped = strip_userinfo(url)

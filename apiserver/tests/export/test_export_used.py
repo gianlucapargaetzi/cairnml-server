@@ -90,3 +90,15 @@ def test_repository_reference_scp_form():
 def test_repository_reference_none_for_other_forms():
     assert repository_reference("not a url") is None
     assert repository_reference("https://host/a/b/c.git") is None
+
+
+def test_strip_userinfo_in_text_cleans_every_url_inside_a_text():
+    from apiserver.export.used import strip_userinfo_in_text
+
+    text = (
+        "clone https://x-access-token:ghp_abc@github.com/o/r and ssh://git:pw@host/o/r.git; plain https://h/o and a@b"
+    )
+    assert (
+        strip_userinfo_in_text(text) == "clone https://github.com/o/r and ssh://host/o/r.git; plain https://h/o and a@b"
+    )
+    assert strip_userinfo_in_text("no url here") == "no url here"

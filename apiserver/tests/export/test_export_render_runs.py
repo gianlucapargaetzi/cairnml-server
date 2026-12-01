@@ -379,3 +379,28 @@ def test_datetimes_are_iso_utc_strings(tmp_path):
     doc = run_document(task, {})
     assert doc["created"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc).isoformat()
     assert doc["started"] is None
+
+
+def test_a_token_inside_a_parameter_or_configuration_value_is_not_exported(tmp_path):
+    company = new_id()
+    project = make_project(company, "tokens")
+    params = {
+        "Datasets": {
+            "d/repo": ParamsItem(
+                section="Datasets", name="d/repo", value="https://x-access-token:ghp_SECRET@github.com/o/data"
+            ),
+        },
+        "General": {
+            "remote": ParamsItem(section="General", name="remote", value="https://bot:ghp_SECRET2@host/o/r.git")
+        },
+    }
+    configuration = {
+        "cfg": ConfigurationItem(name="cfg", value="url: https://u:ghp_SECRET3@h/p\nother: 1", type="yaml")
+    }
+    task = make_task(company, project.id, "token-run", hyperparams=params, configuration=configuration)
+    sink, report = DirectorySink(tmp_path / "out"), ExportReport()
+    write_project(sink, project, [task], {}, report)
+    sink.close()
+    written = b"".join(p.read_bytes() for p in (tmp_path / "out").rglob("*") if p.is_file() and not p.is_symlink())
+    assert b"ghp_SECRET" not in written
+    assert b"https://github.com/o/data" in written and b"other: 1" in written

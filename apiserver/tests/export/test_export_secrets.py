@@ -85,3 +85,11 @@ def test_scrub_audit_does_not_change_its_input():
     detail = {"token": "t-1", "nested": {"password": "p-1"}}
     scrub_audit(detail)
     assert detail == {"token": "t-1", "nested": {"password": "p-1"}}
+
+
+def test_credential_info_never_carries_userinfo_in_an_address():
+    info = credential_info(
+        _access(kind="app", app_id="1", api_url="https://bot:tok-SECRET@ghe.example/api/v3", host="u:p-SECRET@h")
+    )
+    assert "SECRET" not in repr(info)
+    assert info["api_url"] == "https://ghe.example/api/v3"

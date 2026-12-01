@@ -6,7 +6,7 @@ recursively: any value whose key names a secret is replaced by a placeholder.
 
 from typing import Any
 
-from apiserver.export.used import strip_userinfo
+from apiserver.export.used import strip_userinfo, strip_userinfo_in_text
 
 REDACTED = "<redacted>"
 CREDENTIAL_FIELDS = (
@@ -29,7 +29,13 @@ SENSITIVE_WORDS = ("token", "secret", "password", "key", "assertion", "credentia
 
 def credential_info(access: Any) -> dict:
     """The allowlisted fields of a UserAccess document. The secret is never among them."""
-    return {field: getattr(access, field, None) for field in CREDENTIAL_FIELDS}
+    info = {field: getattr(access, field, None) for field in CREDENTIAL_FIELDS}
+    for field in ("host", "path", "api_url"):  # an address a person typed may carry user:password@
+        if isinstance(info[field], str):
+            info[field] = strip_userinfo_in_text(info[field])
+            if "@" in info[field] and "://" not in info[field]:
+                info[field] = info[field].rpartition("@")[2]
+    return info
 
 
 def is_sensitive(name: str) -> bool:

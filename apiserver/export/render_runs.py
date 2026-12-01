@@ -11,7 +11,7 @@ from apiserver.database.model.task.task import Script, Task, TaskStatus
 from apiserver.export.names import dataset_dir, named_dir, project_path, run_folder, run_path, safe_name
 from apiserver.export.report import ExportReport
 from apiserver.export.sinks import Sink
-from apiserver.export.used import datasets_used, repository_reference, strip_userinfo
+from apiserver.export.used import datasets_used, repository_reference, strip_userinfo, strip_userinfo_in_text
 
 IN_PROGRESS = (TaskStatus.created, TaskStatus.queued, TaskStatus.in_progress, TaskStatus.publishing)
 
@@ -60,7 +60,8 @@ def project_document(project: Project) -> dict:
 
 def _item(item: Any) -> dict:
     """A parameter or configuration item: its value, type and description."""
-    return {"value": item.value, "type": item.type, "description": item.description}
+    value = strip_userinfo_in_text(item.value) if isinstance(item.value, str) else item.value
+    return {"value": value, "type": item.type, "description": item.description}
 
 
 def _section_items(section: Mapping | None) -> dict:
