@@ -121,3 +121,22 @@ def test_write_plots_writes_files_under_the_run_and_counts_them(tmp_path: Path):
     assert report.to_dict()["counts"]["plots"] == 2
     for path in written:
         assert json.loads((tmp_path / path).read_bytes()) == FIGURE
+
+
+def test_a_corrupt_plot_is_skipped_on_its_own_and_recorded(tmp_path: Path):
+    from apiserver.export.report import ExportReport
+    from apiserver.export.sinks import DirectorySink
+
+    good = {"metric": "roc", "variant": "a", "iter": 0, "plot_str": '{"data": []}'}
+    corrupt = {"metric": "roc", "variant": "b", "iter": 0, "plot_data": "not-base64-zlib"}
+    empty = {"metric": "roc", "variant": "c", "iter": 0}
+    sink, report = DirectorySink(tmp_path / "out"), ExportReport()
+
+    write_plots(sink, "projects/p/runs/r", [corrupt, good, empty], report)
+    sink.close()
+
+    written = sorted(p.name for p in (tmp_path / "out").rglob("*.json"))
+    assert written == ["a_0.json"]
+    skipped = {item["item"] for item in report.to_dict()["skipped"]}
+    assert skipped == {"plot roc/b (iteration 0)", "plot roc/c (iteration 0)"}
+    assert report.to_dict()["counts"]["plots"] == 1

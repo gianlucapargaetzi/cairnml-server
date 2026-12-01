@@ -29,6 +29,8 @@ def iter_task_events(
     except (EsConnectionError, ConnectionTimeout) as ex:
         raise DatastoreUnreachable(f"Elasticsearch cannot be reached: {ex}") from ex
     except ApiError as ex:
+        if ex.status_code == 404:  # no such index: the company never reported this kind of event, so the run has none
+            return
         if ex.status_code in UNREACHABLE_STATUSES:
             raise DatastoreUnreachable(f"Elasticsearch refused the export (status {ex.status_code}): {ex}") from ex
         raise

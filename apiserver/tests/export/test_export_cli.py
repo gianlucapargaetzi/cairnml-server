@@ -331,10 +331,13 @@ def test_one_run_that_fails_unexpectedly_is_skipped_and_the_rest_is_kept(tmp_pat
             raise ValueError("boom")
         return []
 
-    root, outcome = run(tmp_path, sources(company, events=events))
+    root, outcome = run(tmp_path, sources(company, reader=data["reader"], events=events))
     assert outcome.code == 0
     skipped = yaml.safe_load((root / "export.yaml").read_bytes())["skipped"]
-    assert skipped == [{"item": f"run {bad}", "reason": "ValueError: boom"}]
+    assert {item["item"] for item in skipped} == {
+        f"run {bad}: {step}" for step in ("metrics", "log", "plots", "debug images")
+    }
+    assert {item["reason"] for item in skipped} == {"ValueError: boom"}
     assert (root / "users.yaml").is_file()
 
 
@@ -562,7 +565,9 @@ def test_a_write_attempted_during_the_export_is_refused_and_recorded(tmp_path, c
     assert Project.objects(company=company, name="sneaky").count() == 0
     with tarfile.open(target) as archive:
         info = yaml.safe_load(archive.extractfile(next(m for m in archive if m.name.endswith("/export.yaml"))).read())
-    assert any(item["item"] == f"run {task.id}" and "WriteRefused" in item["reason"] for item in info["skipped"])
+    assert any(
+        item["item"].startswith(f"run {task.id}") and "WriteRefused" in item["reason"] for item in info["skipped"]
+    )
 
 
 def test_the_servers_git_access_runs_without_writing(company, monkeypatch):
@@ -595,3 +600,23 @@ def test_the_servers_git_access_runs_without_writing(company, monkeypatch):
         access = cli._ServerGit(repository)
         assert access.newest_commit_of() == "c9"
     assert Repository.objects.get(id=repository.id).anonymous is None
+
+
+def test_a_failing_step_of_a_run_does_not_cost_the_rest_of_the_run(tmp_path, company):
+    """Debug-image events that cannot be read must not drop the artifacts and models of the run."""
+    data = seeded(company)
+
+    def events(c, kind, task_id):
+        if kind == EventType.metrics_image:
+            raise RuntimeError("the index is broken")
+        return data["events"].get((kind, task_id), [])
+
+    root, outcome = run(tmp_path, sources(company, reader=data["reader"], events=events))
+    assert outcome.code == 0
+    run_dir = f"projects/demo/runs/train__{data['done'].id}"
+    assert (root / run_dir / "artifacts/result/out.bin").read_bytes() == data["payload"]
+    assert (root / run_dir / "metrics/loss/train.csv").is_file()
+    skipped = yaml.safe_load((root / "export.yaml").read_bytes())["skipped"]
+    assert sorted(item["item"] for item in skipped) == sorted(
+        f"run {task.id}: debug images" for task in (data["done"], data["running"])
+    )

@@ -174,21 +174,33 @@ def _referenced_models(task: Task) -> list[str]:
 
 
 def _export_run(ctx: ExportSources, company: str, sink: Sink, report: ExportReport, task: Task, path: str) -> None:
-    """Metrics, log, plots and files of one run."""
+    """Metrics, log, plots and files of one run. Each step stands alone: one that fails is a skipped item and the
+    other steps of the run are still written."""
     events = ctx.events
-    write_metrics(
-        sink,
-        path,
-        events(company, EventType.metrics_scalar, task.id),
-        events(company, EventType.metrics_vector, task.id),
+    label = f"run {task.id}"
+    _guard(
         report,
+        f"{label}: metrics",
+        lambda: write_metrics(
+            sink,
+            path,
+            events(company, EventType.metrics_scalar, task.id),
+            events(company, EventType.metrics_vector, task.id),
+            report,
+        ),
     )
-    write_log(sink, path, events(company, EventType.task_log, task.id), report)
-    write_plots(sink, path, events(company, EventType.metrics_plot, task.id), report)
-    refs = debug_refs(events(company, EventType.metrics_image, task.id))
+    _guard(report, f"{label}: log", lambda: write_log(sink, path, events(company, EventType.task_log, task.id), report))
+    _guard(
+        report,
+        f"{label}: plots",
+        lambda: write_plots(sink, path, events(company, EventType.metrics_plot, task.id), report),
+    )
+    refs = _guard(
+        report, f"{label}: debug images", lambda: debug_refs(events(company, EventType.metrics_image, task.id))
+    )
     ids = _referenced_models(task)
     models = list(Model.objects(company=company, id__in=ids)) if ids else []
-    export_run_files(sink, ctx.reader, path, task, models, refs, report)
+    _guard(report, f"{label}: files", export_run_files, sink, ctx.reader, path, task, models, refs or [], report)
 
 
 def _export_projects(ctx: ExportSources, company: str, sink: Sink, report: ExportReport, users: dict[str, str]) -> None:

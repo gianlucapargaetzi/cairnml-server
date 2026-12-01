@@ -90,7 +90,7 @@ def test_unreachable_datastore_becomes_datastore_unreachable(monkeypatch: pytest
     assert info.value.__cause__ is error
 
 
-@pytest.mark.parametrize("status", [400, 404])
+@pytest.mark.parametrize("status", [400, 500])
 def test_other_api_errors_are_raised_unchanged(monkeypatch: pytest.MonkeyPatch, status: int):
     error = _api_error(status)
     monkeypatch.setattr(events_es.helpers, "scan", _ScanRecorder(error=error))
@@ -99,3 +99,9 @@ def test_other_api_errors_are_raised_unchanged(monkeypatch: pytest.MonkeyPatch, 
         list(iter_task_events(object(), "COMP1", EventType.metrics_plot, "task123"))
 
     assert info.value is error
+
+
+def test_an_event_index_that_does_not_exist_means_no_events(monkeypatch: pytest.MonkeyPatch):
+    """A company that never reported a debug image has no such index: that is an empty run, not a failure."""
+    monkeypatch.setattr(events_es.helpers, "scan", _ScanRecorder(error=_api_error(404)))
+    assert list(iter_task_events(object(), "COMP1", EventType.metrics_image, "task123")) == []
