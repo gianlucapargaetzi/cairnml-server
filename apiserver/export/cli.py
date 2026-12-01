@@ -361,17 +361,27 @@ def plan_export(ctx: ExportSources, options: ExportOptions) -> tuple[Outcome, pl
 
 
 def _dvc_objects(ctx: ExportSources, company: str) -> Iterator[tuple[str, int]]:
-    """(md5, size) of every DVC object of the versions the runs recorded; versions that cannot be read are left out."""
+    """(md5, size) of every DVC object of the versions the export will write: those the runs recorded and the newest
+    commit of each dataset. Versions that cannot be read are left out, as the export leaves them out."""
     used = versions_used(_all_runs_light(company))
     seen: set[str] = set()
     for repository in Repository.objects(company=company, roles="dataset"):
+        url = f"https://{repository.host}/{repository.path}"
         wanted = {
             version.content_hash
-            for url, commits in used.items()
-            if key_of(url) == key_of(f"https://{repository.host}/{repository.path}")
+            for recorded_url, commits in used.items()
+            if key_of(recorded_url) == key_of(url)
             for version in commits.values()
             if version.content_hash
         }
+        git = ctx.git_for(repository)
+        try:
+            newest = git.newest_commit_of()
+            newest_hash = git.resolve_via_git(newest) if newest else None
+        finally:
+            git.close()
+        if newest_hash:
+            wanted.add(newest_hash)
         prefix = f"{company}/{repository.path}"
         for content_hash in sorted(wanted):
             try:
@@ -464,12 +474,19 @@ def _execute(ctx: ExportSources, options: ExportOptions, stdout: BinaryIO | None
         outcome = run_export(ctx, options, lambda top: TarSink(target, top))
     except OSError as ex:
         print(f"the archive cannot be written: {ex}", file=sys.stderr)
-        return 2
+        return _drop_partial(options, 2)
     finally:
         if target is not None and options.out != "-":
             target.close()
     print_outcome(outcome)
-    return outcome.code
+    return _drop_partial(options, outcome.code)
+
+
+def _drop_partial(options: ExportOptions, code: int) -> int:
+    """A file that was being written is removed when the export did not complete; the code is returned unchanged."""
+    if code != 0 and options.out != "-":
+        Path(options.out).unlink(missing_ok=True)
+    return code
 
 
 # ---- the real sources -------------------------------------------------------------------------------------------
@@ -577,6 +594,9 @@ def main(argv: list[str] | None = None, real_stdout: BinaryIO | None = None) -> 
         code = 2
     except (mongo_errors.ConnectionFailure, mongo_errors.ServerSelectionTimeoutError) as ex:
         print(f"export stopped: MongoDB cannot be reached: {ex}", file=sys.stderr)
+        code = 2
+    except Exception as ex:  # a bug: still end with the documented code, and say what it was
+        print(f"export stopped by an unexpected error: {type(ex).__name__}: {ex}", file=sys.stderr)
         code = 2
     finally:
         if stdout is not None:

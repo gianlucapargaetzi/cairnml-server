@@ -77,6 +77,7 @@ case "$last" in
   */SHA256SUMS) ;;
   *) echo "the archive is incomplete (last member: $last); nothing was kept" >&2; exit 1 ;;
 esac
-mv -- "$partial" "$TARGET"
+mv -n -- "$partial" "$TARGET"
+[ ! -e "$partial" ] || { echo "$TARGET appeared while the export ran; nothing was overwritten" >&2; exit 1; }
 trap - EXIT
 echo "done: $TARGET ($(du -h -- "$TARGET" | cut -f1))" >&2

@@ -706,3 +706,45 @@ def test_a_git_answer_that_is_not_valid_yaml_is_no_answer(company, monkeypatch):
     monkeypatch.setattr("apiserver.bll.repository_registry.reader_for", lambda repo, user: Reader())
     access = cli._ServerGit(repository)
     assert access.resolve_via_git("c1") is None
+
+
+def test_the_plan_also_counts_the_newest_commit_of_a_dataset(company):
+    """The export writes the newest commit too, so the plan must count its objects (the space check depends on it)."""
+    stored, listing = dvc_version(f"{company}/team/ds", {"a.txt": b"alpha\n", "n.txt": b"newest bytes"})
+    Repository(
+        id=new_id(),
+        company=company,
+        key="github.com/team/ds",
+        host="github.com",
+        path="team/ds",
+        name="ds",
+        reference="ds",
+        roles=["dataset"],
+        owner="admin",
+    ).save()
+
+    class Newest(GitAccess):
+        closed = False
+
+        def newest_commit_of(self):
+            return "head"
+
+        def resolve_via_git(self, commit):
+            return listing if commit == "head" else None
+
+        def close(self):
+            Newest.closed = True
+
+    reader = FakeObjectReader({("dataset", key): body for key, body in stored.items()})
+    _, plan = plan_export(
+        sources(company, reader=reader, git_for=lambda repository: Newest()), ExportOptions(plan=True)
+    )
+    assert plan.bytes_deduplicated == len(b"alpha\n") + len(b"newest bytes")
+    assert Newest.closed
+
+
+def test_a_failed_export_to_a_file_leaves_no_partial_archive(tmp_path, company):
+    seeded(company)
+    target = tmp_path / "x.tar.gz"
+    assert execute(sources(company, events=unreachable), ExportOptions(out=str(target))) == 2
+    assert not target.exists()
