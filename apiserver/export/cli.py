@@ -103,6 +103,17 @@ class Outcome:
     messages: list[str] = field(default_factory=list)
 
 
+def stop_creating_indexes() -> None:
+    """mongoengine creates a model's collection and indexes on its first query. The export only reads, so none of its
+    models may do that: a collection that did not exist is not created, not even empty."""
+    from mongoengine.base.common import _document_registry
+
+    for model in list(_document_registry.values()):
+        meta = getattr(model, "_meta", None)
+        if meta is not None:
+            meta["auto_create_index"] = False
+
+
 def utc_now() -> datetime:
     """The current time in UTC."""
     return datetime.now(timezone.utc)
@@ -494,6 +505,7 @@ def real_sources() -> ExportSources:
     from apiserver.version import __version__
 
     db.initialize()
+    stop_creating_indexes()
     es = es_factory.connect("events")
     s3 = S3Reader(datachunks._internal())
     return ExportSources(

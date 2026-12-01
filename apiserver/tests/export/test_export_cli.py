@@ -454,3 +454,35 @@ def test_the_plan_refuses_when_there_is_too_little_space(company):
     enough, _ = plan_export(sources(company), ExportOptions(plan=True, free_bytes=1100))
     assert short.code == 2 and "not enough free space" in short.messages[-1]
     assert enough.code == 0
+
+
+def _probe_class():
+    from mongoengine import Document, StringField
+    from mongoengine.connection import get_db
+
+    from apiserver.database.defs import Database
+
+    class Probe(Document):
+        meta = {"db_alias": Database.backend, "collection": f"export_probe_{new_id()}", "indexes": ["name"]}
+        name = StringField()
+
+    return Probe, get_db(Database.backend)
+
+
+def test_reading_a_model_does_not_create_its_collection_once_indexes_are_off():
+    """mongoengine creates a collection and its indexes on the first query of a model; the export must only read."""
+    probe, database = _probe_class()
+    cli.stop_creating_indexes()
+    assert probe._meta["auto_create_index"] is False
+    assert list(probe.objects()) == []
+    assert probe._meta["collection"] not in database.list_collection_names()
+
+
+def test_without_the_switch_the_first_query_does_create_the_collection():
+    """The reason for the switch: the same query on a model without it leaves a new, empty collection behind."""
+    probe, database = _probe_class()
+    assert list(probe.objects()) == []
+    try:
+        assert probe._meta["collection"] in database.list_collection_names()
+    finally:
+        database.drop_collection(probe._meta["collection"])

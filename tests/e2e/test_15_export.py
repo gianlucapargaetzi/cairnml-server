@@ -123,6 +123,10 @@ def seeded(request, isolated_stack, client_home, tmp_path_factory):
             "hyperparams": params,
         },
     )["id"]
+    plain = api.authed(
+        "tasks.create",
+        {"name": new_name("plain"), "type": "training", "project": first_id, "script": {"repository": CODE_URL}},
+    )["id"]
     api.authed("tasks.archive", {"tasks": [recorded["second_task_id"]]})
     before = server_seed(stack, "--counts")["counts"]
 
@@ -157,6 +161,7 @@ def seeded(request, isolated_stack, client_home, tmp_path_factory):
         "top": top,
         "archive": archive,
         "draft": draft,
+        "plain": plain,
         "projects": (first, second, first_id, second_id),
         "dataset": dataset,
         "lost": lost,
@@ -248,11 +253,11 @@ def test_each_project_and_run_has_its_document_equal_to_the_api(seeded):
 def test_the_uncommitted_diff_is_exported_and_the_password_is_not(seeded):
     """The uncommitted diff is exported as a patch; the repository URL loses its password.
 
-    Expect: uncommitted.patch equals the diff; a run without a diff has none; run.yaml names host, owner and repo.
+    Expect: uncommitted.patch equals the diff; a run created without a diff has none; run.yaml names host, owner and repo.
     """
     patch = run_dir(seeded, seeded["draft"]) / "uncommitted.patch"
     assert patch.read_text() == DIFF
-    assert not (run_dir(seeded, seeded["recorded"]["task_id"]) / "uncommitted.patch").exists()
+    assert not (run_dir(seeded, seeded["plain"]) / "uncommitted.patch").exists()
     doc = yaml.safe_load((run_dir(seeded, seeded["draft"]) / "run.yaml").read_text())
     assert doc["script"]["repository"] == "https://git.example.org/team/code.git"
     assert doc["script"]["repository_ref"] == {"host": "git.example.org", "owner": "team", "repo": "code"}
