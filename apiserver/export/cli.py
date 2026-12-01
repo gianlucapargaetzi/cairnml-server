@@ -33,6 +33,7 @@ from apiserver.export import plan as plan_module
 from apiserver.bll.repository_storage import BUCKET as DATASET_BUCKET
 from apiserver.export.datasets import dvc_key, export_datasets, key_of, read_listing, versions_used
 from apiserver.export.errors import DatastoreUnreachable, ExportIntegrityError
+from apiserver.export.names import dataset_dir, named_dir
 from apiserver.export.events_metrics import write_log, write_metrics
 from apiserver.export.events_plots import debug_refs, write_plots
 from apiserver.export.files import export_project_models, export_run_files
@@ -205,16 +206,29 @@ def _export_run(ctx: ExportSources, company: str, sink: Sink, report: ExportRepo
 
 def _export_projects(ctx: ExportSources, company: str, sink: Sink, report: ExportReport, users: dict[str, str]) -> None:
     taken: set[str] = set()
+    folders = {
+        key_of(f"https://{repository.host}/{repository.path}"): dataset_dir(repository.reference or repository.name)
+        for repository in Repository.objects(company=company, roles="dataset")
+    }
     for project, tasks in _projects_with_tasks(company):
-        paths = _guard(report, f"project {project.id}", write_project, sink, project, tasks, users, report, taken=taken)
-        if not paths:
+        project_dir = named_dir(project.name, project.id, taken)
+        written = _guard(
+            report,
+            f"project {project.id}",
+            write_project,
+            sink,
+            project,
+            tasks,
+            users,
+            report,
+            project_dir=project_dir,
+            dataset_folders=folders,
+        )
+        if written is None:
             continue
         for task in tasks:
-            if task.id in paths:
-                _guard(report, f"run {task.id}", _export_run, ctx, company, sink, report, task, paths[task.id])
-        if not tasks:
-            continue
-        project_dir = paths[tasks[0].id].split("/")[1]
+            if task.id in written:
+                _guard(report, f"run {task.id}", _export_run, ctx, company, sink, report, task, written[task.id])
         used = {mid for task in tasks for mid in _referenced_models(task)}
         free = [m for m in Model.objects(company=company, project=project.id) if m.id not in used]
         _guard(
@@ -490,6 +504,8 @@ class _ServerGit(GitAccess):
         except self._git_errors:
             self._unavailable = True
             return None
+        except (yaml.YAMLError, KeyError, IndexError, TypeError, AttributeError, ValueError):
+            return None  # what git gave for this one commit is not usable: no answer, the others are still asked
 
     def newest_commit_of(self) -> str | None:
         return self._ask(lambda reader: reader.default_branch_head(self._repo.path)[1])

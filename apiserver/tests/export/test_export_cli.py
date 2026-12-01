@@ -620,3 +620,89 @@ def test_a_failing_step_of_a_run_does_not_cost_the_rest_of_the_run(tmp_path, com
     assert sorted(item["item"] for item in skipped) == sorted(
         f"run {task.id}: debug images" for task in (data["done"], data["running"])
     )
+
+
+def test_a_project_with_a_model_and_no_runs_still_gets_the_model(tmp_path, company):
+    project = seed_project(company, "modelsonly")
+    Model(
+        id=new_id(),
+        company=company,
+        user="u1",
+        name="lonely",
+        created=datetime(2026, 1, 1),
+        project=project.id,
+        uri="s3://elsewhere/m",
+        ready=True,
+    ).save()
+    root, outcome = run(tmp_path, sources(company))
+    assert outcome.code == 0
+    assert (root / "projects/modelsonly/project.yaml").is_file()
+    assert list((root / "projects/modelsonly/models").glob("lonely__*/model.yaml"))
+
+
+def test_one_dataset_version_that_fails_does_not_cost_the_other_versions(tmp_path, company):
+    stored, listing = dvc_version(f"{company}/team/ds", {"a.txt": b"alpha\n"})
+    Repository(
+        id=new_id(),
+        company=company,
+        key="github.com/team/ds",
+        host="github.com",
+        path="team/ds",
+        name="ds",
+        reference="ds",
+        roles=["dataset"],
+        owner="admin",
+    ).save()
+
+    class Flaky(GitAccess):
+        def resolve_via_git(self, commit):
+            if commit == "bad":
+                raise ValueError("data.dvc is not valid")
+            return None
+
+        def newest_commit_of(self):
+            return "bad"
+
+    params = {
+        "Datasets": {
+            f"d/{key}": ParamsItem(section="Datasets", name=f"d/{key}", value=value)
+            for key, value in {
+                "kind": "dvc",
+                "repo": "https://github.com/team/ds",
+                "commit": "c1",
+                "content_hash": listing,
+                "storage": "s3",
+            }.items()
+        }
+    }
+    seed_task(company, seed_project(company).id, hyperparams=params)
+    reader = FakeObjectReader({("dataset", key): body for key, body in stored.items()})
+    root, outcome = run(tmp_path, sources(company, reader=reader, git_for=lambda repository: Flaky()))
+    assert outcome.code == 0
+    assert (root / "datasets/ds/versions/c1/data/a.txt").read_bytes() == b"alpha\n"
+    skipped = yaml.safe_load((root / "export.yaml").read_bytes())["skipped"]
+    assert any("bad" in item["item"] and "data.dvc is not valid" in item["reason"] for item in skipped)
+
+
+def test_a_git_answer_that_is_not_valid_yaml_is_no_answer(company, monkeypatch):
+    repository = Repository(
+        id=new_id(),
+        company=company,
+        key="github.com/team/ds",
+        host="github.com",
+        path="team/ds",
+        name="ds",
+        roles=["dataset"],
+        owner="admin",
+    ).save()
+
+    class Reader:
+        def read_file(self, path, name, commit):
+            return b"outs: [unclosed"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("apiserver.bll.repository_registry.reader_for", lambda repo, user: Reader())
+    access = cli._ServerGit(repository)
+    assert access.resolve_via_git("c1") is None

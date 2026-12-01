@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import yaml
 
 from apiserver.bll.repository_storage import BUCKET
-from apiserver.export.errors import ExportIntegrityError
+from apiserver.export.errors import DatastoreUnreachable, ExportIntegrityError
 from apiserver.export.names import dataset_dir, safe_name
 from apiserver.export.objects import ObjectReader
 from apiserver.export.report import ExportReport
@@ -304,7 +304,12 @@ def _export_dataset(
     ex = _Export(sink, reader, report, name, url, f"{company}/{repository.path}", resolve_via_git, version_info)
     by_commit = dict(sorted_used)
     for commit in commits:
-        _export_version(ex, base, commit, commit == newest, by_commit.get(commit), storage)
+        try:
+            _export_version(ex, base, commit, commit == newest, by_commit.get(commit), storage)
+        except DatastoreUnreachable:
+            raise
+        except Exception as err:  # one version that cannot be read must not cost the other versions
+            report.skip(f"dataset {name} version {commit}", f"{type(err).__name__}: {err}")
 
 
 def export_datasets(

@@ -8,6 +8,7 @@ import yaml
 
 from apiserver.database.model.project import Project
 from apiserver.database.model.task.task import Script, Task, TaskStatus
+from apiserver.export.datasets import key_of
 from apiserver.export.names import dataset_dir, named_dir, project_path, run_folder, run_path, safe_name
 from apiserver.export.report import ExportReport
 from apiserver.export.sinks import Sink
@@ -143,11 +144,16 @@ def run_document(task: Task, users: dict[str, str]) -> dict:
     }
 
 
-def _version_path(dataset: dict) -> str | None:
-    """The archive path of the dataset version a run used, or None when the run recorded no commit."""
+def _version_path(dataset: dict, folders: Mapping[str, str]) -> str | None:
+    """The archive path of the dataset version a run used, or None when the run recorded no commit.
+
+    The folder is the one the dataset is exported to (``folders``, by repository key) when the server has a record of
+    the repository; otherwise the name the run recorded.
+    """
     if not dataset["commit"]:
         return None
-    return f"datasets/{dataset_dir(dataset['reference'] or dataset['alias'])}/versions/{dataset['commit']}"
+    folder = folders.get(key_of(dataset["repo"])) if dataset["repo"] else None
+    return f"datasets/{folder or dataset_dir(dataset['reference'] or dataset['alias'])}/versions/{dataset['commit']}"
 
 
 def write_project(
@@ -158,10 +164,17 @@ def write_project(
     report: ExportReport,
     *,
     taken: set[str] | None = None,
+    project_dir: str | None = None,
+    dataset_folders: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Write one project and its runs; returns {task id: run path}. Pass the same taken set for every project."""
-    taken = set() if taken is None else taken
-    project_dir = named_dir(project.name, project.id, taken)
+    """Write one project and its runs; returns {task id: run path}.
+
+    Pass the same ``taken`` set for every project, or the folder the caller already chose as ``project_dir``.
+    ``dataset_folders`` maps a repository key to the folder its dataset is exported to, for datasets.yaml.
+    """
+    if project_dir is None:
+        project_dir = named_dir(project.name, project.id, set() if taken is None else taken)
+    folders = dataset_folders or {}
     base = project_path(project_dir)
     sink.put_bytes(f"{base}/project.yaml", dump_yaml(project_document(project)))
     report.count("projects")
@@ -172,7 +185,7 @@ def write_project(
         sink.put_bytes(f"{folder}/run.yaml", dump_yaml(doc))
         sink.put_bytes(
             f"{folder}/datasets.yaml",
-            dump_yaml([{**dataset, "path": _version_path(dataset)} for dataset in doc["datasets"]]),
+            dump_yaml([{**dataset, "path": _version_path(dataset, folders)} for dataset in doc["datasets"]]),
         )
         diff = task.script.diff if task.script is not None else None
         if diff:

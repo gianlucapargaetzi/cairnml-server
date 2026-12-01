@@ -404,3 +404,31 @@ def test_a_token_inside_a_parameter_or_configuration_value_is_not_exported(tmp_p
     written = b"".join(p.read_bytes() for p in (tmp_path / "out").rglob("*") if p.is_file() and not p.is_symlink())
     assert b"ghp_SECRET" not in written
     assert b"https://github.com/o/data" in written and b"other: 1" in written
+
+
+def test_datasets_yaml_points_at_the_folder_the_dataset_is_exported_to(tmp_path):
+    """A run that records only the repository address names the dataset by its alias, but the dataset's folder is named
+    from the server's repository record: the path must be the folder that exists."""
+    company = new_id()
+    project = make_project(company, "paths-" + new_id()[:8])
+    params = {
+        "Datasets": {
+            "d/repo": ParamsItem(section="Datasets", name="d/repo", value="https://github.com/team/ds.git"),
+            "d/commit": ParamsItem(section="Datasets", name="d/commit", value="c1"),
+        }
+    }
+    task = make_task(company, project.id, "uses-ds", hyperparams=params)
+    sink, report = DirectorySink(tmp_path / "out"), ExportReport()
+    runs = write_project(sink, project, [task], {}, report, dataset_folders={"github.com/team/ds": "the-real-folder"})
+    sink.close()
+    datasets = read_yaml(tmp_path / "out", f"{runs[task.id]}/datasets.yaml")
+    assert datasets[0]["path"] == "datasets/the-real-folder/versions/c1"
+
+
+def test_a_project_directory_given_by_the_caller_is_used(tmp_path):
+    company = new_id()
+    project = make_project(company, "given-" + new_id()[:8])
+    sink, report = DirectorySink(tmp_path / "out"), ExportReport()
+    write_project(sink, project, [], {}, report, project_dir="chosen")
+    sink.close()
+    assert (tmp_path / "out/projects/chosen/project.yaml").is_file()
