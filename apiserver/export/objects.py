@@ -56,6 +56,9 @@ class _Body:
         self._body.close()
 
 
+PROBE_KEY = ".cairnml-export-probe"
+
+
 class S3Reader:
     """Reads objects with a boto3 S3 client. Call check_buckets once before the export reads anything."""
 
@@ -63,11 +66,18 @@ class S3Reader:
         self._client = client
 
     def check_buckets(self, names: list[str]) -> None:
-        """Raise DatastoreUnreachable naming the first bucket that is missing or refuses the export's credentials."""
+        """Raise DatastoreUnreachable naming the first bucket that is missing or refuses the export's credentials.
+
+        The server's storage user may not head or list the artifact, model and debug buckets, so the probe is an object
+        request: a key that is not there answers 404 in a bucket that exists, and a missing bucket answers 403.
+        """
         for name in names:
             try:
-                self._client.head_bucket(Bucket=name)
-            except (BotoCoreError, ClientError) as exc:
+                self._client.head_object(Bucket=name, Key=PROBE_KEY)
+            except ClientError as exc:
+                if not _is_missing(exc):
+                    raise DatastoreUnreachable(f"bucket {name} cannot be read: {exc}") from exc
+            except BotoCoreError as exc:
                 raise DatastoreUnreachable(f"bucket {name} cannot be read: {exc}") from exc
 
     def size(self, bucket: str, key: str) -> int:

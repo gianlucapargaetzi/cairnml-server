@@ -53,7 +53,9 @@ class StubClient:
         fail: dict[tuple[str, str], Exception] | None = None,
         body_error: Exception | None = None,
         body_error_after: int = 0,
+        missing_buckets: set[str] | None = None,
     ) -> None:
+        self.missing_buckets = missing_buckets or set()
         self.sizes = sizes or {}
         self.data = data
         self.fail = fail or {}
@@ -64,11 +66,10 @@ class StubClient:
         if (operation, name) in self.fail:
             raise self.fail[(operation, name)]
 
-    def head_bucket(self, Bucket: str) -> dict:
-        self._check("head_bucket", Bucket)
-        return {}
-
     def head_object(self, Bucket: str, Key: str) -> dict:
+        # The service user may not list or head buckets: a missing bucket answers 403, a missing key 404.
+        if Bucket in self.missing_buckets:
+            raise client_error("AccessDenied", 403, "HeadObject")
         self._check("head_object", Key)
         if Key not in self.sizes:
             raise client_error("404", 404, "HeadObject")
@@ -87,9 +88,25 @@ def test_check_buckets_passes_when_every_bucket_is_there():
 
 
 def test_check_buckets_names_a_missing_bucket_as_unreachable():
-    client = StubClient(fail={("head_bucket", "model"): client_error("NoSuchBucket", 404, "HeadBucket")})
+    client = StubClient(missing_buckets={"model"})
     with pytest.raises(DatastoreUnreachable, match="model"):
         S3Reader(client).check_buckets(["artifact", "model"])
+
+
+def test_check_buckets_does_not_need_the_right_to_head_a_bucket():
+    """The server's storage user cannot head or list the artifact, model and debug buckets: the check must work with
+    object requests only (a missing key answers 404 in a bucket that exists)."""
+    client = StubClient()
+    assert not hasattr(client, "head_bucket")
+    S3Reader(client).check_buckets(["artifact"])
+
+
+def test_check_buckets_treats_a_server_error_as_unreachable():
+    client = StubClient(
+        fail={("head_object", ".cairnml-export-probe"): client_error("InternalError", 500, "HeadObject")}
+    )
+    with pytest.raises(DatastoreUnreachable):
+        S3Reader(client).check_buckets(["artifact"])
 
 
 def test_exists_is_false_for_a_missing_key_with_code_404_or_nosuchkey():
