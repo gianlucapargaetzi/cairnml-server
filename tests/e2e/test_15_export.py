@@ -218,8 +218,8 @@ def test_every_checksum_verifies_and_every_link_stays_inside(seeded):
 def test_the_exported_server_is_unchanged_and_stayed_available(seeded):
     """The export only reads.
 
-    Expect: the number of documents of every collection and of events is the same before and after, and the API
-    answered every request issued while the export ran.
+    Expect: the number and the content (a digest) of the documents of every collection, and the number of events,
+    are the same before and after, and the API answered every request issued while the export ran.
     """
     assert seeded["before"] == seeded["after"]
     assert seeded["poked"]["errors"] == []

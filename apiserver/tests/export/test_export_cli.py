@@ -546,3 +546,52 @@ def test_writing_to_a_file_refuses_when_the_folder_has_too_little_space(tmp_path
     monkeypatch.setattr(cli.shutil, "disk_usage", lambda folder: type("U", (), {"free": 1100})())
     assert execute(sources(company), ExportOptions(out=str(target))) == 0
     assert target.exists()
+
+
+def test_a_write_attempted_during_the_export_is_refused_and_recorded(tmp_path, company):
+    """AC-17: whatever the readers call, nothing is written to MongoDB; the attempt is a skipped item."""
+    project = seed_project(company)
+    task = seed_task(company, project.id)
+
+    def events(c, kind, task_id):
+        Project(id=new_id(), company=company, name="sneaky", basename="sneaky").save()
+        return []
+
+    target = tmp_path / "x.tar.gz"
+    assert execute(sources(company, events=events), ExportOptions(out=str(target))) == 0
+    assert Project.objects(company=company, name="sneaky").count() == 0
+    with tarfile.open(target) as archive:
+        info = yaml.safe_load(archive.extractfile(next(m for m in archive if m.name.endswith("/export.yaml"))).read())
+    assert any(item["item"] == f"run {task.id}" and "WriteRefused" in item["reason"] for item in info["skipped"])
+
+
+def test_the_servers_git_access_runs_without_writing(company, monkeypatch):
+    """The server's access code saves a cached answer and a last-used time when it resolves a credential; the export
+    asks it inside skipping_writes, so the repository record stays as it was."""
+    from apiserver.export.readonly import refused_writes
+
+    repository = Repository(
+        id=new_id(),
+        company=company,
+        key="github.com/team/ds",
+        host="github.com",
+        path="team/ds",
+        name="ds",
+        roles=["dataset"],
+        owner="admin",
+    ).save()
+
+    class Reader:
+        def default_branch_head(self, path):
+            repository.anonymous = True
+            repository.save()  # what repository_access.anonymous does
+            return "main", "c9"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("apiserver.bll.repository_registry.reader_for", lambda repo, user: Reader())
+    with refused_writes():
+        access = cli._ServerGit(repository)
+        assert access.newest_commit_of() == "c9"
+    assert Repository.objects.get(id=repository.id).anonymous is None

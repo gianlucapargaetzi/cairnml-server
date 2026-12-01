@@ -24,7 +24,12 @@ def agent_key_path(home: Path) -> Path:
 
 def _named_by_sdk(home: Path, query: str) -> Path:
     proc = subprocess.run(
-        [sys.executable, "-c", query], env=cli.environment(home), capture_output=True, text=True, timeout=120, check=True
+        [sys.executable, "-c", query],
+        env=cli.environment(home),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
     )
     return Path(proc.stdout.strip())
 

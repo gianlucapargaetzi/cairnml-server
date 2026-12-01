@@ -5,8 +5,8 @@
 - ``--lose TASK_ID NAME``: deletes the stored object of one artifact from its bucket, so that the export finds the
   index row but not the object (a missing object);
 - ``--vector TASK_ID``: adds two vector events of three elements to a run (the SDK has no way to send them);
-- ``--counts``: the number of documents of every MongoDB collection and of events in Elasticsearch, to prove that an
-  export changes nothing;
+- ``--counts``: the number and a digest of the documents of every MongoDB collection, and the number of events in
+  Elasticsearch, to prove that an export changes nothing (not even an update);
 - ``--cleanup``: removes the dataset repository record and the DVC objects ``--dataset`` made.
 
 It uses the server's own connections. It prints one JSON line.
@@ -96,7 +96,13 @@ def vector(company: str, task_id: str) -> dict:
 
 def counts(company: str) -> dict:
     database = get_db(Database.backend)
-    result = {name: database[name].count_documents({}) for name in sorted(database.list_collection_names())}
+    result = {}
+    for name in sorted(database.list_collection_names()):
+        # the count and a digest of every document: an export that only updates a document changes the digest
+        digest = hashlib.sha256()
+        for document in database[name].find({}).sort("_id"):
+            digest.update(json.dumps(document, default=str, sort_keys=True).encode())
+        result[name] = [database[name].count_documents({}), digest.hexdigest()]
     es = es_factory.connect("events")
     result["events"] = es.count(index="events-*")["count"]
     return {"counts": result}

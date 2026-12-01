@@ -38,6 +38,7 @@ from apiserver.export.events_plots import debug_refs, write_plots
 from apiserver.export.files import export_project_models, export_run_files
 from apiserver.export.objects import ObjectReader
 from apiserver.export.render_meta import write_audit, write_repositories, write_users
+from apiserver.export.readonly import refused_writes, skipping_writes
 from apiserver.export.render_runs import dump_yaml, write_project
 from apiserver.export.report import ExportReport
 from apiserver.export.sinks import Sink, TarSink
@@ -398,6 +399,11 @@ def print_outcome(outcome: Outcome, stream=None) -> None:
 
 def execute(ctx: ExportSources, options: ExportOptions, stdout: BinaryIO | None = None, text_out=None) -> int:
     """Run the command for the given options and sources; returns the exit code."""
+    with refused_writes():  # AC-17: nothing the export calls may write to MongoDB
+        return _execute(ctx, options, stdout, text_out)
+
+
+def _execute(ctx: ExportSources, options: ExportOptions, stdout: BinaryIO | None, text_out) -> int:
     text_out = text_out or sys.stdout
     if options.plan:
         outcome, estimate = plan_export(ctx, options)
@@ -458,7 +464,8 @@ class _ServerGit(GitAccess):
         self._reader = None
         self._unavailable = False
         try:
-            self._reader = repository_registry.reader_for(repository, repository.owner)
+            with skipping_writes():  # it saves a cached answer and a last-used time: not in an export
+                self._reader = repository_registry.reader_for(repository, repository.owner)
         except self._git_errors:
             self._unavailable = True
 
@@ -466,7 +473,8 @@ class _ServerGit(GitAccess):
         if self._unavailable or self._reader is None:
             return None
         try:
-            return work(self._reader)
+            with skipping_writes():
+                return work(self._reader)
         except self._git_errors:
             self._unavailable = True
             return None
