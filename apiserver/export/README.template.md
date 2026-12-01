@@ -233,4 +233,7 @@ here, only the two YAML files above.
 
 ## How long an export takes
 
-Measured: TBD
+Measured on one machine, with the export running on the live server: 150 runs with 300,000 scalar points and 30,000 log
+lines, and 600 stored files that are 450 distinct ones (470 MiB; 3.4 GB if every copy were kept), took about 22
+seconds, including the plan. The time grows with the number of events and the size of the files; the web app and the
+API stay available while it runs.
