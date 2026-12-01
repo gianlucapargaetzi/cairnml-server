@@ -190,6 +190,34 @@ The scalars chart, console, debug samples, comparison, dashboards and live job s
 |---|---|
 | `test_a_job_longer_than_its_token_lifetime_completes_and_its_token_is_renewed` | A job that runs past its first token's expiry completes with its result artifact, and the agent's log records a renewal for the task. |
 
+## test_15_export.py: the export of the whole server as a human-readable archive
+
+One setup records real runs through the SDK (metrics, a series longer than one page of events, text lines, a plot, a debug
+image, artifacts, a model), adds what the SDK cannot (vector events, a dataset in the dataset bucket, an artifact whose
+stored object is gone, a draft with a diff, an archived run), runs `deploy/scripts/export.sh` against the stack, unpacks the
+archive with `tar` and checks it with plain tools only.
+
+| Test | Checks |
+|---|---|
+| `test_one_file_with_one_top_folder_and_the_required_files` | The export writes one file, with one top folder holding README.md, export.yaml and SHA256SUMS. The archive unpacks to exactly one folder named `cairnml-export-<UTC time>`, with the three files. |
+| `test_every_checksum_verifies_and_every_link_stays_inside` | The archive can be checked with plain tools. `sha256sum -c SHA256SUMS` passes for every regular file, and every symbolic link resolves to a file inside the folder. |
+| `test_the_exported_server_is_unchanged_and_stayed_available` | The export only reads. The number of documents of every collection and of events is the same before and after, and the API answered every request issued while the export ran. |
+| `test_each_project_and_run_has_its_document_equal_to_the_api` | Projects and runs are exported with the values the API reports. `project.yaml` and run.yaml of the recorded run equal the API's name, status, project, tags and parameters; the two projects whose names collide after the safe name have two folders; the archived run is there and marked archived. |
+| `test_the_uncommitted_diff_is_exported_and_the_password_is_not` | The uncommitted diff is exported as a patch; the repository URL loses its password. `uncommitted.patch` equals the diff; a run created without a diff has none; run.yaml names host, owner and repo. |
+| `test_scalar_series_are_csv_files_and_a_long_series_is_complete` | Scalars are one CSV per series. Loss/train.csv and loss/val.csv have 5 rows; a series of 1200 iterations has 1200 rows in order (more than one page of events, so a paging fault shows); the headers are exact. |
+| `test_vector_events_are_exported_with_an_index_column` | Vector events are one CSV with one row per element. Two events of three elements give a header and six rows. |
+| `test_console_log_holds_the_text_lines_in_order` | The console output is one text file. The three reported lines are in console.log, in the order reported. |
+| `test_a_plot_is_exported_as_json` | A plot is a JSON file Plotly can read. Plots/roc/a_0.json parses as JSON and holds the reported points. |
+| `test_artifacts_models_and_debug_samples_are_real_files_with_the_stored_bytes` | Stored files are real files, kept once in the content store. The kept artifact, the model weights and the debug sample are links into .store whose content hashes equal what was uploaded; an artifact stored outside CairnML has only its address, marked not exported. |
+| `test_a_missing_object_is_skipped_with_its_reason_and_the_export_goes_on` | An object that is gone from the storage does not stop the export. No link for it, one entry in export.yaml's skipped list with a reason, the exit code was 0, and the other artifact of the same run is there. |
+| `test_dataset_versions_are_plain_files_stored_once` | Dataset versions are real file trees, and equal content is on disk once. Both versions have their files as links; .store holds the 4 distinct objects of the two versions (alpha, beta, gamma, delta); a hash read from a run's record resolves. |
+| `test_the_repository_is_a_reference_and_no_git_data_is_in_the_archive` | Git data is referenced, not copied. Repositories.yaml lists the dataset repository by host, owner and repo; there is no .git folder and no manifest, adapter or dataset file of the repository. |
+| `test_no_secret_of_the_stack_is_in_the_archive` | The archive holds no secret. None of the stack's secret files, its admin and storage passwords, nor the password in a repository URL occur in any file of the unpacked folder or in the archive file itself (searched as plain bytes). |
+| `test_users_are_always_exported_and_the_audit_log_only_when_asked` | users.yaml is always there; audit.jsonl only with --with-audit. `users.yaml` lists the admin with id, name, email and role and nothing secret; without the flag there is no audit.jsonl; with the flag there is one and it is valid JSON lines. |
+| `test_export_yaml_reports_the_run` | export.yaml states what was exported. Format_version, server_version, api_level, started and ended (UTC), counts equal to the data, and the run that is still a draft in the in-progress list. |
+| `test_the_plan_prints_the_numbers_and_the_space_rule_refuses` | The plan shows counts and size, and the export refuses when the disk is too small. --plan --json prints counts and a size; with --free-bytes 1 the plan exits 2 and names both sizes; an existing target is refused and left as it was. |
+| `test_the_api_has_no_export_action` | The export is a command of the server, not an API action. The API answers 'export' for no service. |
+
 ## test_queue_ownership.py: who owns, uses and sees a queue
 
 Queue ownership through the REST API as enrolled plain users, with the admin for the admin rules. A queue the caller may
