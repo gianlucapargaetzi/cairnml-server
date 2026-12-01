@@ -520,3 +520,29 @@ def test_the_plan_counts_the_dataset_objects_a_run_recorded_once(company):
     _, plan = plan_export(sources(company, reader=reader), ExportOptions(plan=True))
     assert plan.bytes_deduplicated == len(b"alpha\n") + len(b"beta!\n")  # alpha is one object, listed twice
     assert plan.counts["distinct_files"] == 2
+
+
+def test_writing_to_a_file_refuses_when_the_folder_has_too_little_space(tmp_path, company, monkeypatch, capsys):
+    """AC-16 without the script: the command itself checks the free space of the target's folder."""
+    Datachunk(
+        id=new_id(),
+        company=company,
+        task=new_id(),
+        kind="artifact",
+        bucket="artifact",
+        key="k",
+        name="k",
+        size=1000,
+        sha256="u" * 64,
+        state=DatachunkState.stored,
+        created=datetime(2026, 1, 1),
+        stored=datetime(2026, 1, 1),
+    ).save()
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda folder: type("U", (), {"free": 1099})())
+    target = tmp_path / "x.tar.gz"
+    assert execute(sources(company), ExportOptions(out=str(target))) == 2
+    assert "not enough free space" in capsys.readouterr().err
+    assert not target.exists()
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda folder: type("U", (), {"free": 1100})())
+    assert execute(sources(company), ExportOptions(out=str(target))) == 0
+    assert target.exists()

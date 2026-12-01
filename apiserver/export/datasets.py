@@ -270,6 +270,7 @@ def _export_version(
                 ex.report.skip(f"{item} file {relpath}", str(err))
                 continue
             ex.report.count("dataset_files")
+            ex.report.count("files")
     info = ex.version_info(ex.url, commit)
     ex.sink.put_bytes(f"{version_dir}/version.yaml", _version_yaml(commit, content_hash, runs, info))
     ex.report.count("dataset_versions")

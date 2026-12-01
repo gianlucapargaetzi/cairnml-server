@@ -364,7 +364,7 @@ def test_counts_of_datasets_versions_and_files(tmp_path):
     reader, hashes = build(company, {"c1": {"a.txt": ALPHA, "b.txt": BETA}, "c2": {"a.txt": ALPHA}})
     versions = {url_of(): {"c1": used(hashes["c1"]), "c2": used(hashes["c2"])}}
     _, report = export(tmp_path, company, [repo], reader, versions)
-    assert report["counts"] == {"datasets": 1, "dataset_versions": 2, "dataset_files": 3}
+    assert report["counts"] == {"datasets": 1, "dataset_versions": 2, "dataset_files": 3, "files": 3}
 
 
 def test_dataset_info_names_the_repository_and_no_secret(tmp_path):

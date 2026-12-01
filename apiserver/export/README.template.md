@@ -70,7 +70,9 @@ Read this file to learn when and how the export was made. It holds:
 - `format_version` and `server_version`: the version of this layout and of the CairnML server it was made from.
 - `api_level`: the API level of the server.
 - `started` and `ended`: the times of the export, in UTC.
-- `counts`: how many projects, runs, files and datasets were exported.
+- `counts`: how many projects, runs, users, repositories, models, artifacts, plots, metric series, log lines, datasets and
+  dataset versions were exported, and `files`, the number of stored files linked into the archive (artifact, model,
+  debug-sample and dataset files).
 - `skipped`: every item that could not be exported, each with an `item` and a `reason`. For example, a file that was
   missing from object storage, or a dataset version that could not be read.
 - `in_progress`: the runs that were still running when the export was made. Their files may be incomplete.

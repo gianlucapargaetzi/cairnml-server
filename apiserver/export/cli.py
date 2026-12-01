@@ -11,9 +11,10 @@ be written or a datastore could not be reached, or the command was used wrongly.
 import argparse
 import io
 import json
+import shutil
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -413,6 +414,17 @@ def execute(ctx: ExportSources, options: ExportOptions, stdout: BinaryIO | None 
     if options.out != "-" and Path(options.out).exists():
         print(f"{options.out} exists; the export never overwrites a file", file=sys.stderr)
         return 2
+    if options.out != "-":
+        # the free space of the target's folder, as export.sh checks it for a stream; nothing is written when too small
+        try:
+            free = shutil.disk_usage(Path(options.out).resolve().parent).free
+        except OSError as ex:
+            print(f"the archive cannot be written: {ex}", file=sys.stderr)
+            return 2
+        refused, _ = plan_export(ctx, replace(options, plan=True, free_bytes=free))
+        if refused.code:
+            print_outcome(refused)
+            return refused.code
     target: BinaryIO | None = None
     try:
         target = stdout if options.out == "-" else open(options.out, "xb")

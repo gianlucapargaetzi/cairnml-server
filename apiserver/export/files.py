@@ -63,7 +63,7 @@ def _find_stored(company: str, kind: str, task_id: str, name: str) -> Datachunk 
     )
 
 
-def _link(sink: Sink, reader: ObjectReader, chunk: Datachunk, place: str) -> str:
+def _link(sink: Sink, reader: ObjectReader, chunk: Datachunk, place: str, report: ExportReport) -> str:
     """Store the object of chunk once and link place to it. Returns the reason it failed, or '' when linked."""
     key = f"sha256-{chunk.sha256}"
     try:
@@ -74,6 +74,7 @@ def _link(sink: Sink, reader: ObjectReader, chunk: Datachunk, place: str) -> str
             finally:
                 stream.close()
         sink.link(place, key)
+        report.count("files")
     except FileNotFoundError:
         return "the object is missing from the object storage"
     except ExportIntegrityError as exc:
@@ -84,6 +85,7 @@ def _link(sink: Sink, reader: ObjectReader, chunk: Datachunk, place: str) -> str
 def _store_address(
     sink: Sink,
     reader: ObjectReader,
+    report: ExportReport,
     company: str,
     uri: str,
     dir_path: str,
@@ -104,7 +106,7 @@ def _store_address(
     chunk = _find_stored(company, kind, task_id, name)
     if chunk is None:
         return None, "no stored object is indexed for this address", place
-    return chunk, _link(sink, reader, chunk, place), place
+    return chunk, _link(sink, reader, chunk, place, report), place
 
 
 def _file_facts(chunk: Datachunk | None, reason: str) -> dict[str, Any]:
@@ -125,7 +127,9 @@ def _record_failure(report: ExportReport, item: str, reason: str) -> None:
 
 def _write_model(sink: Sink, reader: ObjectReader, model: Model, dir_path: str, report: ExportReport) -> None:
     """One model: its file (when it is stored) and model.yaml."""
-    chunk, reason, place = _store_address(sink, reader, model.company, model.uri or "", dir_path, set(), model.id)
+    chunk, reason, place = _store_address(
+        sink, reader, report, model.company, model.uri or "", dir_path, set(), model.id
+    )
     meta: dict[str, Any] = {
         "name": model.name,
         "id": model.id,
@@ -149,7 +153,9 @@ def _write_artifacts(sink: Sink, reader: ObjectReader, task: Task, run_path: str
         label = art.key or art_name  # the map key is a hash of the name plus its mode; the artifact's own name is key
         folder = names.unique_name(names.safe_name(label), task.id, taken)
         dir_path = f"{run_path}/artifacts/{folder}"
-        chunk, reason, place = _store_address(sink, reader, task.company, art.uri or "", dir_path, set(), task.id)
+        chunk, reason, place = _store_address(
+            sink, reader, report, task.company, art.uri or "", dir_path, set(), task.id
+        )
         meta: dict[str, Any] = {
             "name": label,
             "key": art.key,
@@ -190,7 +196,7 @@ def _write_debug_samples(
         taken = taken_by_dir.setdefault(dir_path, set())
         ident = hashlib.sha1(url.encode("utf-8")).hexdigest()[:8]
         _, reason, place = _store_address(
-            sink, reader, company, url, dir_path, taken, ident, prefix=f"{ref.get('iter', 0)}_"
+            sink, reader, report, company, url, dir_path, taken, ident, prefix=f"{ref.get('iter', 0)}_"
         )
         if not reason:
             report.count("debug_samples")

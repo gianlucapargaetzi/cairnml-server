@@ -128,6 +128,7 @@ def test_artifact_is_a_link_into_the_store_with_the_indexed_hash(tmp_path):
     assert meta["sha256"] == chunk.sha256
     assert meta["size"] == len(data)
     assert report.to_dict()["counts"]["artifacts"] == 1
+    assert report.to_dict()["counts"]["files"] == 1  # the stored files linked, the AC-15 "files"
     assert report.to_dict()["skipped"] == []
 
 
