@@ -40,8 +40,9 @@ def _iso(value: Any) -> str | None:
 
 
 def _file_name(name: str) -> str:
-    """The file name of a stored object: its safe name, never the name of a metadata file."""
-    base = names.safe_name(name)
+    """The file name of a stored object: the last part of its name (a stored name is a path such as
+    ``<project>/<run>/artifacts/<artifact>/<file>``), made safe, and never the name of a metadata file."""
+    base = names.safe_name(name.rsplit("/", 1)[-1])
     return f"_{base}" if base in RESERVED_FILES else base
 
 
@@ -145,11 +146,12 @@ def _write_artifacts(sink: Sink, reader: ObjectReader, task: Task, run_path: str
     """Every artifact of the run, in the order of its name."""
     taken: set[str] = set()
     for art_name, art in sorted(task.execution.artifacts.items()):
-        folder = names.unique_name(names.safe_name(art_name), task.id, taken)
+        label = art.key or art_name  # the map key is a hash of the name plus its mode; the artifact's own name is key
+        folder = names.unique_name(names.safe_name(label), task.id, taken)
         dir_path = f"{run_path}/artifacts/{folder}"
         chunk, reason, place = _store_address(sink, reader, task.company, art.uri or "", dir_path, set(), task.id)
         meta: dict[str, Any] = {
-            "name": art_name,
+            "name": label,
             "key": art.key,
             "type": art.type,
             "mode": art.mode,

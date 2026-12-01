@@ -46,6 +46,11 @@ def _save_chunk(company: str, task_id: str, kind: str, name: str, data: bytes, *
 
 
 def _save_task(company: str, artifacts: dict | None = None, outputs: list | None = None) -> Task:
+    # The server keys the map by a hash of the artifact's name and its mode; the name itself is the artifact's key.
+    keyed = {}
+    for name, art in (artifacts or {}).items():
+        art.key = name
+        keyed[f"{hashlib.md5(name.encode()).hexdigest()}_output"] = art
     task = Task(
         id=new_id(),
         company=company,
@@ -53,7 +58,7 @@ def _save_task(company: str, artifacts: dict | None = None, outputs: list | None
         name=f"run-{new_id()[:8]}",
         type="training",
         created=datetime.utcnow(),
-        execution=Execution(artifacts=artifacts or {}),
+        execution=Execution(artifacts=keyed),
         models=Models(output=outputs or []),
     )
     task.save()
@@ -322,3 +327,20 @@ def test_object_with_the_right_size_but_another_hash_is_skipped_and_not_linked(t
     assert sorted(os.listdir(folder)) == ["artifact.yaml"]
     assert _yaml(folder / "artifact.yaml")["exported"] is False
     assert len(report.to_dict()["skipped"]) == 1
+
+
+def test_a_stored_name_that_is_a_path_gives_the_file_its_last_part_and_the_artifact_its_own_name(tmp_path):
+    company = new_id()
+    task_id = new_id()
+    name = "proj/run.abc/artifacts/metrics/result.json"  # what the server stores: a path under the run
+    chunk, objects = _save_chunk(company, task_id, "artifact", name, b"{}")
+    task = _save_task(company, {"metrics": _artifact(f"datachunk://artifact/{task_id}/{name}")})
+    sink, report = DirectorySink(tmp_path / "out"), ExportReport()
+
+    export_run_files(sink, FakeObjectReader(objects), "projects/p/runs/r", task, [], [], report)
+    sink.close()
+
+    folder = tmp_path / "out/projects/p/runs/r/artifacts/metrics"
+    assert sorted(os.listdir(folder)) == ["artifact.yaml", "result.json"]
+    assert _yaml(folder / "artifact.yaml")["name"] == "metrics"
+    assert report.to_dict()["skipped"] == []
