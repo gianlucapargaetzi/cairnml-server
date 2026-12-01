@@ -1,7 +1,10 @@
 """The layout of the archive: every path pattern the export may write, with what it holds.
 
-``*`` stands for exactly one path segment (never a slash). A trailing ``**`` stands for one or more segments.
+``*`` stands for any text inside one path segment (never a slash, never empty), so ``*.json`` is one file name ending
+in ``.json``. A trailing ``**`` stands for one or more segments.
 """
+
+from fnmatch import fnmatchcase
 
 LAYOUT: list[tuple[str, str]] = [
     ("README.md", "what the archive is and how to read it"),
@@ -33,8 +36,8 @@ LAYOUT: list[tuple[str, str]] = [
 
 
 def _segments_match(pattern: list[str], path: list[str]) -> bool:
-    """True when every pattern segment matches the path segment at the same place (``*`` matches any non-empty one)."""
-    return len(pattern) == len(path) and all((p == "*" and s != "") or p == s for p, s in zip(pattern, path))
+    """True when every pattern segment matches the path segment at the same place (``*`` matches any non-empty text)."""
+    return len(pattern) == len(path) and all(s != "" and fnmatchcase(s, p) for p, s in zip(pattern, path))
 
 
 def matches(path: str) -> bool:

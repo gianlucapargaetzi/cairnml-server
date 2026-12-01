@@ -100,3 +100,12 @@ def test_read_tar_returns_type_and_content_per_member():
     members = read_tar(buffer.getvalue())
     assert members["top/a.txt"] == ("file", b"hello")
     assert members["top/link"] == ("symlink", "../.store/sha256-abc")
+
+
+def test_layout_star_inside_a_segment_matches_file_extensions():
+    run = "projects/p/runs/r__1"
+    assert matches(f"{run}/plots/loss/train_1.json")
+    assert matches(f"{run}/metrics/loss/train.vector.csv")
+    assert matches("projects/p/reports/notes__1.md")
+    assert not matches(f"{run}/plots/loss/train_1.txt")
+    assert not matches(f"{run}/plots/loss/a/b.json")
