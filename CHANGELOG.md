@@ -9,6 +9,8 @@ The server's API level is 2.41. The SDK and the web app are generated from the s
 - The agent is now part of the SDK: install it with pip install "cairnml[agent]". The server image no longer uses a separate agent package. The agent's command, its configuration files and its environment names stay the same.
 - A job that asks for a repository token is no longer failed by a short network error to GitHub: the server tries the request again (up to three times) before it reports that GitHub could not be reached.
 - The message for a private repository that no credential reaches now says that assigning your own credential is enough, instead of pointing at the company GitHub App only.
+- A dataset on a Git host other than github.com gets storage keys for its own repository (the request names it by its address), and its bucket prefix has the host in it, so two hosts with the same owner and name no longer share one prefix. The link of a dataset's details points to its own host.
+- A credential is used only when it is assigned to a repository: the company GitHub App is no longer a fallback on github.com and a stored Git token is no longer matched by host. A public repository is read without a credential, and when its assigned credential fails it is read without one, with a warning.
 - Deleting a user now also deletes their credentials and assignments, their shares, their repository checks and their sign-in record and project memberships, revokes their devices and removes their jobs, so nothing of a deleted user is left behind.
 - A task id that does not exist, one in a project you cannot see and one of another company get the same answer on the task write endpoints (tasks.dequeue, tasks.started and the others), so ids cannot be probed for existence.
 - tasks.edit refuses a status or type that is not one of the task's choices, with the same error tasks.create gives.
@@ -53,6 +55,11 @@ previous release (API 2.39), these endpoints change in a way that breaks a clien
 - projects.get_queues: the response declares the level and share_id of a queue, which the server already returned from
   2.38 on. The contract is the same at every version; the definition labelled 2.41 exists so that the change is recorded
   at 2.41, and the one labelled 2.38 still serves 2.38 to 2.40.
+- datachunks.dataset_credentials: the request takes an optional field address, the full address of the dataset repository on
+  any host (it wins over repository), and repository is no longer required (give one of them). This is an addition: clients
+  that send repository only still work. The prefix of the keys is dataset/<company>/@<host>/<owner>/<name>, and for a
+  github.com repository the keys also reach the older prefix dataset/<company>/<owner>/<name>, so datasets made before keep
+  working with no migration. Versions 2.40 and older keep the definition without address.
 - Definitions dropped to keep at most five per endpoint (the newest are kept): models.get_all_ex 2.1; projects.get_all_ex
   2.1, 2.13, 2.14, 2.15, 2.16, 2.17 and 2.20; queues.get_all_ex 2.4; tasks.get_all_ex 2.1 and 2.13. A request at a dropped
   version is refused, naming the oldest version that is still served.

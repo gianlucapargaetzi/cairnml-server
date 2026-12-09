@@ -22,13 +22,17 @@ DESCRIPTION_FILE = "DATASET.md"
 MAX_COMMITS = 60
 
 
-def empty_details(repository: str) -> dict:
+def _link(repo: Repository) -> str:
+    return f"https://{repo.host}/{repo.path}"
+
+
+def empty_details(repo: Repository) -> dict:
     """A dataset of our own whose repository has no commit yet: visible, with nothing in it to show."""
     return {
         "kind": "own",
-        "name": repository.split("/", 1)[1],
-        "repository": repository,
-        "link": f"https://github.com/{repository}",
+        "name": repo.path.split("/", 1)[1],
+        "repository": repo.path,
+        "link": _link(repo),
         "revision": None,
         "branch": None,
         "metadata": None,
@@ -37,15 +41,16 @@ def empty_details(repository: str) -> dict:
     }
 
 
-def own_details(app, repository: str, commit: Optional[str]) -> dict:
-    """A dataset of our own. commit selects a revision; the default is the head of the default branch. A repository with
-    no commit yet is shown as empty (an empty repository has no branch to read)."""
+def own_details(app, repo: Repository, commit: Optional[str]) -> dict:
+    """A dataset of our own, named by its repository record (its host and path). commit selects a revision; the default is the
+    head of the default branch. A repository with no commit yet is shown as empty (an empty repository has no branch to read)."""
+    repository = repo.path
     try:
         try:
             branch, head = app.default_branch_head(repository)
         except GitHubError:
             if commit is None and app.repository_visible(repository):
-                return empty_details(repository)
+                return empty_details(repo)
             raise
         revision = commit or head
         if commit and not app.commit_exists(repository, commit):
@@ -55,7 +60,7 @@ def own_details(app, repository: str, commit: Optional[str]) -> dict:
             "kind": "own",
             "name": repository.split("/", 1)[1],
             "repository": repository,
-            "link": f"https://github.com/{repository}",
+            "link": _link(repo),
             "revision": revision,
             "branch": branch,
             "metadata": registry_bll.parse_metadata(app.read_file(repository, MANIFEST_FILE, revision), MANIFEST_FILE),
@@ -109,6 +114,6 @@ def details(
         raise errors.bad_request.ValidationError(f"no such repository: {repository}")
     reader = registry_bll.reader_for(repo, user)
     try:
-        return own_details(reader, repo.path, commit)
+        return own_details(reader, repo, commit)
     finally:
         getattr(reader, "close", lambda: None)()
