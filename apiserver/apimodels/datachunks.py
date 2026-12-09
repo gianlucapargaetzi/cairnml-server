@@ -46,7 +46,9 @@ class DeleteRequest(Base):
 
 
 class DatasetCredentialsRequest(Base):
-    repository = StringField(required=True)
-    """ owner/name of the dataset repository on GitHub """
+    repository = StringField()
+    """ owner/name of the dataset repository on github.com: what clients wrote before the address; give this or the address """
+    address = StringField()
+    """ the full address of the dataset repository, on any host, in any spelling (https, ssh, with or without .git); wins over repository """
     level = StringField(required=True)
     """ read, or read_write (the owner or an admin only) """

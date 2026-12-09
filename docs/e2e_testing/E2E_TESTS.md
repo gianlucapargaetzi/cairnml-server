@@ -104,6 +104,7 @@ Section 7 of E2E.md. Each step runs in its own process. The six dataset tests pu
 
 | Test | Checks |
 |---|---|
+| `test_dataset_keys_for_an_enterprise_address_reach_its_own_prefix_and_no_other` | Needs no GitHub. The keys for an enterprise address write and read under the prefix with the host in it, in the real object store, and are refused under the github.com prefix and the old prefix of the same owner and name; the keys for a github.com address reach both of its prefixes. |
 | `test_dataset_is_published_in_two_versions` | A native dataset is published twice to a branch of the test repository; the second commit lacks the image that was removed. |
 | `test_second_machine_gets_the_same_files_and_hashes` | `Dataset.get` in another process gives the same files with the same hashes, for both commits. |
 | `test_an_older_version_keeps_its_deleted_file` | The first commit still has the file the second one removed. |
