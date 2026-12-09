@@ -59,7 +59,7 @@ previous release (API 2.39), these endpoints change in a way that breaks a clien
   any host (it wins over repository), and repository is no longer required (give one of them). This is an addition: clients
   that send repository only still work. The prefix of the keys is dataset/<company>/@<host>/<owner>/<name>, and for a
   github.com repository the keys also reach the older prefix dataset/<company>/<owner>/<name>, so datasets made before keep
-  working with no migration. Versions 2.40 and older keep the definition without address.
+  working with no migration. Versions 2.40 and older keep the definition without address, but every version gets the new prefix in the response (the keys reach the old one too, for github.com). Only a repository named owner/name has keys.
 - Definitions dropped to keep at most five per endpoint (the newest are kept): models.get_all_ex 2.1; projects.get_all_ex
   2.1, 2.13, 2.14, 2.15, 2.16, 2.17 and 2.20; queues.get_all_ex 2.4; tasks.get_all_ex 2.1 and 2.13. A request at a dropped
   version is refused, naming the oldest version that is still served.

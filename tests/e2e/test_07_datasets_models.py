@@ -176,6 +176,66 @@ def model(client_home, project, tmp_path_factory):
     return published
 
 
+def _s3(keys):
+    """A client of the dataset bucket that uses the short-lived keys the server issued."""
+    import botocore.session
+
+    return botocore.session.get_session().create_client(
+        "s3",
+        endpoint_url=keys["endpoint"],
+        region_name=keys["region"],
+        aws_access_key_id=keys["access_key"],
+        aws_secret_access_key=keys["secret_key"],
+        aws_session_token=keys["session_token"],
+    )
+
+
+def test_dataset_keys_for_an_enterprise_address_reach_its_own_prefix_and_no_other(client_home):
+    """The keys of a dataset on another host reach the prefix with the host in it, in the real object store, and nothing else.
+
+    Expect: An object can be written and read under dataset/<company>/@<host>/<owner>/<name>; the same owner and name on
+    github.com, and the old prefix without a host, are refused to these keys; the keys of the github.com address reach both of
+    its prefixes.
+    """
+    from botocore.exceptions import ClientError
+
+    api = workspace.device_api(client_home)
+    name = new_name("cars")
+    enterprise = api.authed(
+        "datachunks.dataset_credentials",
+        {"address": f"https://github.zhaw.ch/e2e-owner/{name}", "level": "read_write"},
+    )
+    own = enterprise["prefix"]
+    assert own.split("/")[2:] == ["@github.zhaw.ch", "e2e-owner", name], own
+    bucket, store = enterprise["bucket"], _s3(enterprise)
+    key = own.removeprefix(f"{bucket}/") + "/probe.txt"
+    store.put_object(Bucket=bucket, Key=key, Body=b"enterprise")
+    try:
+        assert store.get_object(Bucket=bucket, Key=key)["Body"].read() == b"enterprise"
+        other = own.replace("@github.zhaw.ch", "@github.com").removeprefix(f"{bucket}/") + "/probe.txt"
+        legacy = own.replace("/@github.zhaw.ch", "").removeprefix(f"{bucket}/") + "/probe.txt"
+        for refused in (other, legacy):
+            with pytest.raises(ClientError) as denied:
+                store.put_object(Bucket=bucket, Key=refused, Body=b"no")
+            assert denied.value.response["Error"]["Code"] in ("AccessDenied", "403"), denied.value.response
+    finally:
+        store.delete_object(Bucket=bucket, Key=key)
+
+    # a github.com address reaches its new prefix and the old one, which datasets made before the host was in it name
+    github = api.authed(
+        "datachunks.dataset_credentials",
+        {"address": f"https://github.com/e2e-owner/{name}", "level": "read_write"},
+    )
+    store = _s3(github)
+    new_key = github["prefix"].removeprefix(f"{bucket}/") + "/probe.txt"
+    old_key = github["prefix"].replace("/@github.com", "").removeprefix(f"{bucket}/") + "/probe.txt"
+    assert new_key != old_key
+    for key in (new_key, old_key):
+        store.put_object(Bucket=bucket, Key=key, Body=b"github")
+        assert store.get_object(Bucket=bucket, Key=key)["Body"].read() == b"github"
+        store.delete_object(Bucket=bucket, Key=key)
+
+
 def test_model_is_listed_under_its_run(client_home, model):
     """A model is listed under the run that produced it.
 
