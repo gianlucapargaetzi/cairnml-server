@@ -31,6 +31,7 @@ from apiserver.idp.github import (
     InstallationToken,
     RepoNotAccessible,
 )
+from apiserver.bll.repository_access import _check_reads as real_check_reads  # the fixture replaces the module's own
 from apiserver.tests.db import ensure_db
 
 
@@ -1334,3 +1335,110 @@ def test_a_dangling_assignment_is_found(world):
     bll.assign(world.company, "owner", repo.id, "mine")
     Assignment.objects(repository=repo.id).update(credential="gone")
     assert find_orphans(world.company) == {"assignment.credential": [Assignment.objects(repository=repo.id).first().id]}
+
+
+# --- any host: the credentials offered do not depend on the host or the kind (#348) ----------------------------------------------
+
+ENTERPRISE = "https://ghe.example/acme/proj"
+ENTERPRISE_API = "https://ghe.example/api/v3"
+
+
+def _pem():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+
+
+def enterprise_app(world, entry_id, user, scope="user"):
+    """A GitHub App of the user (or the company) whose API is a GitHub Enterprise server: saved with host github.com, as add_app does."""
+    UserAccess(
+        id=entry_id,
+        company=world.company,
+        user=user,
+        kind="app",
+        app_id="42",
+        label=f"app {entry_id}",
+        scope=scope,
+        host="github.com",
+        path="",
+        api_url=ENTERPRISE_API,
+        secret=store.encrypt(_pem(), store.key_material()),
+        created=datetime.utcnow(),
+    ).save()
+    return entry_id
+
+
+def test_an_app_for_an_enterprise_host_is_listed_and_assigned(world):
+    enterprise_app(world, "ghe-app", "member")
+    repo = use(world, url=ENTERPRISE)
+    assert repo.host == "ghe.example"
+    assert [e.id for e in bll.credential_choices(world.company, "member", repo)] == ["ghe-app"]
+    assert [c["id"] for c in bll.view(world.company, "member", False, repo)["credentials"]] == ["ghe-app"]
+    assert bll.assign(world.company, "member", repo.id, "ghe-app").credential == "ghe-app"
+
+
+def test_no_host_or_kind_rule_limits_the_credentials_offered(world):
+    credential(world, "app-github", "member")  # an App saved for github.com
+    token = credential(world, "token-gitlab", "member", kind="token")
+    UserAccess.objects(id=token).update(host="gitlab.example", path="team/")
+    credential(world, "company-app", "admin", scope="company")
+    for url in (URL, ENTERPRISE, "https://gitlab.other.example/x/y"):
+        repo = use(world, url=url)
+        offered = {e.id for e in bll.credential_choices(world.company, "member", repo)}
+        assert offered == {"app-github", "token-gitlab", "company-app"}, url
+
+
+def test_the_authorization_rules_still_limit_the_credentials_offered_on_any_host(world):
+    enterprise_app(world, "mine", "member")
+    enterprise_app(world, "theirs", "owner")
+    enterprise_app(world, "company", "admin", scope="company")
+    repo = use(world, url=ENTERPRISE)
+    assert {e.id for e in bll.credential_choices(world.company, "member", repo)} == {"mine", "company"}
+    shared = bll.add(world.company, "admin", True, ENTERPRISE + "-shared", "dataset", shared=True)
+    assert {e.id for e in bll.credential_choices(world.company, "member", shared)} == {"company"}
+
+
+def test_an_assignment_of_a_credential_whose_owner_is_disabled_is_still_refused_on_any_host(world):
+    enterprise_app(world, "owner-app", "owner")
+    repo = use(world, url=ENTERPRISE)
+    bll.assign(world.company, "owner", repo.id, "owner-app")
+    AuthUser.objects(id="owner").update(idp_disabled=True)
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.UNREACHABLE and "disabled" in answer.message
+
+
+def test_a_token_credential_is_accepted_for_any_host_without_a_read(world, monkeypatch):
+    _patch(monkeypatch, "_check_reads", real_check_reads)  # a token is not verified at assignment, as before
+    token = credential(world, "token-gitlab", "member", kind="token")
+    UserAccess.objects(id=token).update(host="gitlab.example", path="team/")
+    for url in (URL, ENTERPRISE):
+        repo = use(world, url=url)
+        assert bll.assign(world.company, "member", repo.id, token).credential == token
+
+
+class RecordingHttp(GitHubHttp):
+    """GitHubHttp for the repository acme/proj, answering for any host and recording the URLs it is asked."""
+
+
+def test_an_assigned_enterprise_app_reads_a_job_through_its_own_api_address(world, monkeypatch):
+    from apiserver.bll import repository_access
+
+    http = RecordingHttp()
+    made = []
+
+    def make_app(app_id, key, api_url, **kwargs):
+        made.append(api_url)
+        return GitHubApp(app_id, key, api_url, http=http, clock=lambda: 1000.0)
+
+    _patch(monkeypatch, "GitHubApp", make_app)
+    monkeypatch.setattr(repository_access, "GitHubApp", make_app)
+    enterprise_app(world, "owner-app", "owner")
+    repo = use(world, url=ENTERPRISE)
+    bll.assign(world.company, "owner", repo.id, "owner-app")
+    answer, resolution = bll.token_for_job(world.company, repo, world.root, "member")
+    assert resolution.state == bll.ASSIGNED and resolution.entry.id == "owner-app"
+    assert answer["token"] == "ghs_x" and answer["username"] == "x-access-token"
+    assert answer["url"] == ENTERPRISE
+    assert made == [ENTERPRISE_API]
+    assert http.requests and all(url.startswith(ENTERPRISE_API + "/") for _method, url in http.requests)

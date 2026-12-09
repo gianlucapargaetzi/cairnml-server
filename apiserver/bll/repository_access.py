@@ -50,19 +50,13 @@ WRITE_PERMISSIONS = {"contents": "write", "workflows": "write"}
 
 
 def _entry_problem(entry: Optional[UserAccess], repo: Repository) -> Optional[str]:
-    """Why a credential cannot be used for the repository, or None."""
+    """Why a credential cannot be used, or None. Only who it belongs to decides this; the repository's host does not: a GitHub App
+    may serve an enterprise host through its own API address, so a mismatch shows when the credential is tried."""
     if entry is None:
         return "the assigned credential no longer exists"
     if entry.scope != "company" and not membership.is_active(entry.user):
         return f"the owner of {entry.label} is disabled"
-    if repo.host == "github.com" and entry.kind != "app":
-        return f"{entry.label} is not a GitHub App: GitHub is read with one"
-    if repo.host != "github.com":
-        if entry.kind != "token":
-            return f"{entry.label} is a GitHub App, which does not read {repo.host}"
-        if entry.host != repo.host or not store.covers(entry.path or "", repo.path.lower()):
-            return f"{entry.label} is not valid for {repo.host}/{repo.path}"
-    return None
+    return None  # no rule on the host or the kind: whether the credential reads the repository is found by trying it
 
 
 def _app_of(entry: UserAccess) -> GitHubApp:
@@ -89,7 +83,7 @@ def _check_reads(entry: UserAccess, repo: Repository) -> None:
 
 def credential_choices(company: str, user: str, repo: Repository) -> List[UserAccess]:
     """The credentials the user may assign to the repository: their own and the company's for a non-shared entry, the company's
-    only for a shared one. Only those that are valid for its host."""
+    only for a shared one. Whatever their kind and whatever the repository's host: the host decides when it is tried."""
     found = list(UserAccess.objects(company=company, scope="company").order_by("created"))
     if not is_shared(repo):
         found = list(UserAccess.objects(company=company, user=user, scope="user").order_by("created")) + found
