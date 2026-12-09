@@ -443,6 +443,68 @@ def test_a_credential_the_owner_assigned_that_cannot_be_used_is_not_replaced_by_
     assert answer.state == bll.UNREACHABLE and "no longer exists" in answer.message
 
 
+def test_a_failing_app_on_a_public_repository_is_read_without_a_credential_with_a_warning(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    world.private = False
+    world.reads = False  # the App is no longer installed on it
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ANONYMOUS and answer.warning and answer.entry is None
+    assert "not installed" in answer.message and "cred owner-cred" in answer.message
+    assert bll.token_for(repo, answer)["token"] is None
+
+
+def test_a_deleted_credential_on_a_public_repository_is_read_without_a_credential_with_a_warning(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    UserAccess.objects(id="owner-cred").delete()
+    world.private = False
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ANONYMOUS and answer.warning and "no longer exists" in answer.message
+
+
+def test_a_failing_assignment_on_a_private_repository_stays_unreadable_with_the_reason(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    UserAccess.objects(id="owner-cred").delete()
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.UNREACHABLE and "no longer exists" in answer.message
+    with pytest.raises(errors.bad_request.ValidationError):
+        bll.token_for(repo, answer)
+
+
+def test_a_failing_assignment_stays_unreadable_when_the_host_cannot_be_asked(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    UserAccess.objects(id="owner-cred").delete()
+    world.private = None
+    assert resolve(world, repo, "member").state == bll.UNREACHABLE
+
+
+def test_a_working_app_on_a_public_repository_is_still_used(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    world.private = False
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ASSIGNED and not answer.warning and answer.entry.id == "owner-cred"
+
+
+def test_checking_a_public_repository_with_a_failing_assignment_stores_the_reason(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "mine")
+    world.private = False
+    world.reads = False
+    bll.check(world.company, "member", False, repo.id)
+    found = shown(world, "member", repo)
+    assert "not installed" in found["state_message"]
+
+
 def test_a_repository_the_host_clones_without_a_credential_needs_none(world):
     world.private = False
     repo = use(world)

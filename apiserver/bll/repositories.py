@@ -474,5 +474,7 @@ def check(company: str, user: str, is_admin: bool, repository_id: str) -> Reposi
         state, message = _read_result(resolution.entry, repo)
     elif resolution.state == UNREACHABLE:
         state, message = "no_access", resolution.message
+    elif mine is not None and resolution.warning and resolution.state == ANONYMOUS:
+        message = resolution.message  # a public repository the user's own assignment does not read: say why
     _store_check(company, user, repo, state, message)
     return repo

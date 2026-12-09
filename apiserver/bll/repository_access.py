@@ -187,6 +187,44 @@ def _assigned(assignment: Assignment, repo: Repository, fallback: bool) -> Resol
     return Resolution(ASSIGNED, entry, f"Read with {entry.label}", None, False, assignment.user)
 
 
+def _failure_of(resolution: Resolution, repo: Repository, reach: bool) -> Optional[str]:
+    """Why the assignment of a resolution cannot read the repository, or None. An assignment that cannot be used says so by
+    itself; an assigned GitHub App is tried only when ``reach`` is set (that asks GitHub)."""
+    if resolution.state == UNREACHABLE:
+        return resolution.message.removeprefix("The assigned credential cannot be used: ").rstrip(".")
+    if reach and resolution.state == ASSIGNED and resolution.entry.kind == "app":
+        try:
+            _check_reads(resolution.entry, repo)
+        except errors.bad_request.ValidationError as refused:
+            return refused.msg
+    return None
+
+
+def _assigned_or_public(
+    assignment: Assignment, repo: Repository, fallback: bool, now: Optional[datetime], reach: bool
+) -> Resolution:
+    """The assignment, or when it fails on a repository that is public, the repository without a credential and a warning that
+    says why: a public repository is always readable. A private one stays unreadable, with the reason."""
+    resolution = _assigned(assignment, repo, fallback)
+    if resolution.state not in (ASSIGNED, UNREACHABLE):
+        return resolution
+    if resolution.state == ASSIGNED and (not reach or resolution.entry.kind != "app"):
+        return resolution  # nothing to try, or trying is not asked for: the read itself shows a failure
+    if anonymous(repo, now) is not True:
+        return resolution
+    why = _failure_of(resolution, repo, reach)
+    if why is None:
+        return resolution
+    return Resolution(
+        ANONYMOUS,
+        None,
+        f"Read without a credential, the repository is public: the assigned credential does not work ({why}). Fix the assignment",
+        True,
+        True,
+        assignment.user,
+    )
+
+
 def resolve(
     repo: Repository, project_root: Optional[str], user: str, now: Optional[datetime] = None, reach: bool = True
 ) -> Resolution:
@@ -199,15 +237,15 @@ def resolve(
     if owner:
         found = Assignment.objects(repository=repo.id, user=owner).first()
         if found is not None:
-            return _assigned(found, repo, False)
+            return _assigned_or_public(found, repo, False, now, reach)
     if user and user != owner:
         found = Assignment.objects(repository=repo.id, user=user).first()
         if found is not None:
-            return _assigned(found, repo, bool(owner))  # a fallback only inside a project whose owner has none
+            return _assigned_or_public(found, repo, bool(owner), now, reach)  # a fallback only inside a project whose owner has none
     if is_shared(repo):  # a shared repository is read with the company credential the admin assigned when it was shared
         found = Assignment.objects(repository=repo.id, user=repo.owner).first()
         if found is not None:
-            return _assigned(found, repo, False)
+            return _assigned_or_public(found, repo, False, now, reach)
     public = anonymous(repo, now)
     if public:
         return Resolution(ANONYMOUS, None, "Readable without a credential; no credential is assigned", True)
