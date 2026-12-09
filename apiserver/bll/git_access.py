@@ -105,9 +105,6 @@ def issue_for_task(
     if isinstance(decision, Refused):
         if decision.path == DATASET_NOT_HOSTED:
             raise errors.bad_request.ValidationError(decision.reason)
-        if decision.path == NOT_HOSTED:
-            audit(actor, "git_token.refused", ip=ip, company=company, device=device, task=task_id, reason=decision.reason)
-            raise errors.bad_request.ValidationError(decision.reason)
         audit(actor, "git_token.refused", ip=ip, company=company, device=device, task=task_id, reason=decision.reason)
         raise errors.bad_request.ValidationError(decision.reason)
     repo, answer = decision.repo, decision.answer

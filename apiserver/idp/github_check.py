@@ -10,7 +10,7 @@ from apiserver.bll import membership, repositories
 from apiserver.bll.user_access import server_app
 from apiserver.config_repo import config
 from apiserver.idp.access_refused import AccessRefused
-from apiserver.idp.github import GitHubApp, GitHubError
+from apiserver.idp.github import GitHubApp, GitHubError, RepoNotAccessible
 
 # The section of the server README that sets the App up: every refusal below points to it.
 GITHUB_APP_DOCS = "https://github.com/gianlucapargaetzi/cairnml-server/blob/main/README.md#github-app"
@@ -21,7 +21,7 @@ def check_submission(task) -> None:
 
     The repository is recorded for the task's project (bll/repositories.record_use) and read as bll/repositories.resolve
     says for the user who queued the task: the project owner's assignment, else the user's own, else without a credential
-    when the host allows it. An unreachable repository refuses the job at once (it is listed Failed with the reason). A host
+    when the repository is public. An unreachable repository refuses the job at once (it is listed Failed with the reason). A host
     that could not be asked never refuses it. The commit is looked up only when a GitHub App reads the repository: asking
     GitHub for it without one would spend the anonymous rate limit.
     """
@@ -47,6 +47,10 @@ def check_submission(task) -> None:
         return
     try:
         found = repositories._app_of(resolution.entry).commit_exists(repo.path, commit)
+    except RepoNotAccessible:
+        raise errors.bad_request.ValidationError(
+            f"the GitHub App {resolution.entry.label} is not installed on {repo.path}"
+        ) from None
     except GitHubError:
         raise errors.bad_request.ValidationError("GitHub could not be reached to check the job") from None
     if not found:

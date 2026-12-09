@@ -1135,6 +1135,17 @@ def test_a_refusal_by_github_is_not_retried(world, monkeypatch, refusal):
     assert app.calls == 1 and pauses == []
 
 
+def test_a_private_repository_whose_assigned_app_is_not_installed_is_refused_with_that_reason(world, monkeypatch):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    _patch(monkeypatch, "_app_of", lambda entry: FakeApp(RepoNotAccessible("acme/proj")))
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ASSIGNED  # the failure shows when the credential is tried, with its reason
+    with pytest.raises(errors.bad_request.ValidationError, match="cred owner-cred is not installed on acme/proj"):
+        bll.token_for_job(world.company, repo, world.root, "member")
+
+
 def test_a_timeout_is_not_retried(world, monkeypatch):
     pauses = []
     _patch(monkeypatch, "_pause", pauses.append)

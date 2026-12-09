@@ -2,9 +2,9 @@
 
 The suite's stack has no GitHub App of its own. A test that needs one adds the owner's App to the stack as a company App,
 through the API as the admin does in the web app, and removes it again. A company App reads nothing by itself: a credential is
-used only when it is assigned, so a test that needs it to read a repository assigns it to that repository (assign_to). The App's id and private key are files on the
-machine that runs the suite: their paths are in the environment, and the key is read only to be sent to the server. It is
-never printed, logged or kept in a repository.
+used only when it is assigned, so a test that needs it to read a repository assigns it to that repository (assign_to).
+The App's id and private key are files on the machine that runs the suite: their paths are in the environment, and the key
+is read only to be sent to the server. It is never printed, logged or kept in a repository.
 
 Everything a test creates in the test repository is on a branch under e2e/<run id>/, one prefix for each use; the
 repository's default branch is never touched, and nothing is force-pushed.

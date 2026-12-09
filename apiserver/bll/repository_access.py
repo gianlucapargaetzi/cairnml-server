@@ -195,7 +195,8 @@ def _assigned_or_public(
     return Resolution(
         ANONYMOUS,
         None,
-        f"Read without a credential, the repository is public: the assigned credential does not work ({why}). Fix the assignment",
+        f"Read without a credential, the repository is public: the assigned credential does not work ({why}). "
+        "Fix the assignment",
         True,
         True,
         assignment.user,
@@ -323,7 +324,7 @@ def token_for_job(company: str, repo: Repository, project_id: Optional[str], use
 
 def token_for_person(company: str, user: str, is_admin: bool, repo: Repository, write: bool = False) -> dict:
     """The token a person's machine gets: read for anyone who sees the repository, write for its owner and the admin. The
-    person reads with their own assignment, else without a credential, else with the company's App."""
+    person reads with their own assignment, else without a credential when the repository is public."""
     if write and level_of(company, user, is_admin, repo) != "collaborator":
         raise errors.forbidden.NoWritePermission("only the owner of a repository or the admin may write to it")
     resolution = resolve(repo, None, user)

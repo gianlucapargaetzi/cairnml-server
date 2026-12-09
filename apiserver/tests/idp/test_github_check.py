@@ -4,15 +4,17 @@ from unittest import TestCase, mock
 from apiserver.apierrors import errors
 from apiserver.bll import repositories
 from apiserver.idp.access_refused import AccessRefused
-from apiserver.idp.github import GitHubError
+from apiserver.idp.github import GitHubError, RepoNotAccessible
 from apiserver.idp.github_check import GITHUB_APP_DOCS, check_submission
 
 
 class FakeApp:
-    def __init__(self, commit_present=True, failing=False):
-        self.commit_present, self.failing = commit_present, failing
+    def __init__(self, commit_present=True, failing=False, not_installed=False):
+        self.commit_present, self.failing, self.not_installed = commit_present, failing, not_installed
 
     def commit_exists(self, repo, sha):
+        if self.not_installed:
+            raise RepoNotAccessible("404")
         if self.failing:
             raise GitHubError("boom")
         return self.commit_present
@@ -33,7 +35,7 @@ class TestSubmissionCheck(TestCase):
 
     def check(self, state=repositories.ASSIGNED, host="github.com", app=None, message="", kind=None, **task_kwargs):
         repo = SimpleNamespace(host=host, path="acme/proj")
-        entry = SimpleNamespace(kind=kind or "app", api_url=f"https://{host}/api/v3") if (app or kind) else None
+        entry = SimpleNamespace(kind=kind or "app", label="App A", api_url=f"https://{host}/api/v3") if (app or kind) else None
         resolution = repositories.Resolution(state, entry, message)
         with (
             mock.patch.object(repositories, "record_use_quietly", return_value=repo),
@@ -62,6 +64,10 @@ class TestSubmissionCheck(TestCase):
     def test_a_github_repository_without_a_recorded_commit_is_refused(self):
         with self.assertRaises(errors.bad_request.ValidationError):
             self.check(app=FakeApp(), commit=None)
+
+    def test_an_app_that_is_not_installed_refuses_the_job_naming_it(self):
+        with self.assertRaisesRegex(errors.bad_request.ValidationError, "is not installed on acme/proj"):
+            self.check(app=FakeApp(not_installed=True))
 
     def test_a_failing_github_call_refuses_the_job(self):
         with self.assertRaises(errors.bad_request.ValidationError):
