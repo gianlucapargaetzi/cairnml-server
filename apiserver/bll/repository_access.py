@@ -1,5 +1,6 @@
-"""Who may read a repository and with which credential: the resolution of a read (assigned credential, project owner, the
-company App or none needed), the tokens it gives, and the anonymous answer of the host. Records come from bll/repository_records."""
+"""Who may read a repository and with which credential: the resolution of a read (an assigned credential, or none needed, or
+the repository is public), the tokens it gives, and the anonymous answer of the host. A credential is used only when it is
+assigned: there is no company or host fallback. Records come from bll/repository_records."""
 
 import logging
 import time
@@ -9,7 +10,7 @@ from typing import List, Optional
 
 
 from apiserver.apierrors import errors
-from apiserver.bll import membership, user_access
+from apiserver.bll import membership
 from apiserver.config_repo import config
 from apiserver.database.model.project import Project
 from apiserver.database.model.repository import Assignment, Repository
@@ -24,7 +25,6 @@ log = logging.getLogger(__name__)
 from apiserver.bll.repository_records import (
     ANONYMOUS,
     ASSIGNED,
-    COMPANY,
     NONE_NEEDED,
     UNKNOWN,
     UNREACHABLE,
@@ -136,32 +136,9 @@ class Resolution:
     message: str = ""
     anonymous: Optional[bool] = None
     warning: bool = False
-    """ the read is a fallback the project should look at: the runner's own credential, or the company's """
+    """ the read is a fallback the project should look at: the runner's own credential, or a public read after the assigned one failed """
     via_user: str = ""
     """ the user whose assignment reads it, for ASSIGNED and NONE_NEEDED """
-
-
-def _company_reach(repo: Repository):
-    """(the company App entry or a label, None) when the company's access reads the repository, else (None, the reason)."""
-    if repo.host == "github.com":
-        apps = user_access.company_apps(repo.company)
-        if not apps:
-            return None, "no company GitHub App is set up"
-        why = "the company GitHub App is not installed on this repository"
-        for entry, key in apps:
-            app = GitHubApp(entry.app_id, key, entry.api_url or config.get("apiserver.idp.github_api_url"))
-            try:
-                app.installation_token(repo.path)
-                return entry, None
-            except RepoNotAccessible:
-                continue
-            except GitHubError:
-                why = "GitHub could not be reached"
-        return None, why
-    stored = store.find_credential(repo.company, f"https://{repo.host}/{repo.path}")
-    if stored is not None:
-        return f"the Git credential stored for {stored.host}", None
-    return None, f"no Git credential is stored for {repo.host}"
 
 
 def _assigned(assignment: Assignment, repo: Repository, fallback: bool) -> Resolution:
@@ -228,8 +205,8 @@ def _assigned_or_public(
 def resolve(
     repo: Repository, project_root: Optional[str], user: str, now: Optional[datetime] = None, reach: bool = True
 ) -> Resolution:
-    """How the repository is read for a run in the project by the user, see the module text. ``reach`` False skips asking GitHub
-    whether the company's App reaches it (the answer is then COMPANY whenever an App exists)."""
+    """How the repository is read for a run in the project by the user, see the module text. ``reach`` False skips trying an
+    assigned GitHub App on a public repository (that asks GitHub)."""
     owner = None
     if project_root:
         project = Project.objects(company=repo.company, id=project_root).only("user").first()
@@ -249,37 +226,13 @@ def resolve(
     public = anonymous(repo, now)
     if public:
         return Resolution(ANONYMOUS, None, "Readable without a credential; no credential is assigned", True)
-    if reach:
-        label, why = _company_reach(repo)
-    elif repo.host == "github.com":
-        label, why = (
-            ("the company GitHub App", None)
-            if user_access.company_apps(repo.company)
-            else (None, "no company GitHub App is set up")
-        )
-    else:
-        stored = store.find_credential(repo.company, f"https://{repo.host}/{repo.path}")
-        label, why = (
-            (f"the Git credential stored for {stored.host}", None)
-            if stored is not None
-            else (None, f"no Git credential is stored for {repo.host}")
-        )
-    if label:
-        name = label if isinstance(label, str) else f"the company GitHub App {label.label}"
-        return Resolution(
-            COMPANY,
-            None if isinstance(label, str) else label,
-            f"Auto-Authenticated via {name}. Assigning credentials is recommended",
-            public,
-            True,
-        )
     if public is None:
         return Resolution(UNKNOWN, None, "The host could not be asked whether this repository is public", None)
     return Resolution(
         UNREACHABLE,
         None,
-        f"The repository is private and no credential is assigned. Assigning your own credential is enough; "
-        f"the company fallback cannot read it ({why}).",
+        "The repository is private and no credential is assigned: assign a credential (your own or the company's) to it, "
+        "then run again.",
         False,
     )
 
@@ -342,18 +295,6 @@ def _token_of(entry: UserAccess, repo: Repository, permissions: Optional[dict] =
     return {"token": secret, "expires_at": None, "username": getattr(entry, "username", None) or "token"}
 
 
-def _company_token(repo: Repository, permissions: Optional[dict] = None) -> dict:
-    if repo.host == "github.com":
-        reached, _why = _company_reach(repo)
-        if reached is None or isinstance(reached, str):
-            raise errors.bad_request.ValidationError("no company GitHub App is installed on this repository")
-        return _app_token(_app_of(reached), repo, f"the company GitHub App {reached.label}", permissions)
-    stored = store.find_credential(repo.company, f"https://{repo.host}/{repo.path}")
-    if stored is None:
-        raise errors.bad_request.ValidationError(f"no Git credential is stored for {repo.host}")
-    return {"token": store.secret_of(stored), "expires_at": None, "username": stored.username}
-
-
 def token_for(repo: Repository, resolution: Resolution, write: bool = False) -> dict:
     """The answer a job or a person gets for the repository: ``token`` None when it is cloned without one. Refused with the
     reason when it cannot be read. A write needs a GitHub App with write access, never "none"."""
@@ -368,8 +309,6 @@ def token_for(repo: Repository, resolution: Resolution, write: bool = False) -> 
         if resolution.via_user:
             Assignment.objects(repository=repo.id, user=resolution.via_user).update(last_used=datetime.utcnow())
         return answer
-    if resolution.state == COMPANY:
-        return {**_company_token(repo, permissions), "url": url}
     raise errors.bad_request.ValidationError(
         f"{repo.host}/{repo.path}: to write, assign a GitHub App that is installed on it with write access"
     )

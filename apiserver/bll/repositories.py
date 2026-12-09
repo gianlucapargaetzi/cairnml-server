@@ -15,7 +15,7 @@ from apiserver.database.model.share import Share
 from apiserver.database.model.user_access import UserAccess
 from apiserver.idp import repo_address
 
-from apiserver.bll.repository_records import ASSIGNED, COMPANY, NONE_NEEDED, ANONYMOUS, UNKNOWN, UNREACHABLE  # noqa: F401
+from apiserver.bll.repository_records import ASSIGNED, NONE_NEEDED, ANONYMOUS, UNKNOWN, UNREACHABLE  # noqa: F401
 from apiserver.bll.repository_access import (  # noqa: F401
     ANONYMOUS_NO_TTL,
     ANONYMOUS_UNKNOWN_TTL,
@@ -48,8 +48,6 @@ from apiserver.bll.repository_access import (  # noqa: F401  (moved; re-exported
     _app_token,
     _assigned,
     _check_reads,
-    _company_reach,
-    _company_token,
     _entry_problem,
     _fresh,
     _token_of,
