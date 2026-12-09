@@ -31,16 +31,18 @@ def task(repository="https://github.com/acme/proj.git", commit="abc123"):
 class TestSubmissionCheck(TestCase):
     """The check asks the resolver (tested in tests/bll/test_repositories); here the resolver is faked."""
 
-    def check(self, state=repositories.ASSIGNED, host="github.com", app=None, message="", **task_kwargs):
+    def check(self, state=repositories.ASSIGNED, host="github.com", app=None, message="", kind=None, **task_kwargs):
         repo = SimpleNamespace(host=host, path="acme/proj")
-        resolution = repositories.Resolution(state, SimpleNamespace(kind="app") if app is not None else None, message)
+        entry = SimpleNamespace(kind=kind or "app", api_url=f"https://{host}/api/v3") if (app or kind) else None
+        resolution = repositories.Resolution(state, entry, message)
         with (
             mock.patch.object(repositories, "record_use_quietly", return_value=repo),
             mock.patch.object(repositories, "resolve", return_value=resolution),
-            mock.patch.object(repositories, "_app_of", return_value=app),
+            mock.patch.object(repositories, "_app_of", return_value=app) as app_of,
             mock.patch("apiserver.bll.membership.root_project", return_value="p1"),
         ):
             check_submission(task(**task_kwargs))
+        self.app_of = app_of
 
     def test_a_repository_read_with_a_credential_and_its_commit_is_accepted(self):
         self.check(app=FakeApp())
@@ -76,6 +78,28 @@ class TestSubmissionCheck(TestCase):
         with self.assertRaises(AccessRefused) as ctx:
             self.check(state=repositories.UNREACHABLE, host="gitlab.example.org", message="private")
         self.assertNotIn(GITHUB_APP_DOCS, str(ctx.exception))
+
+    def test_an_app_on_another_host_checks_the_commit_with_its_own_address(self):
+        self.check(host="github.zhaw.ch", app=FakeApp())
+        self.assertEqual(self.app_of.call_args.args[0].api_url, "https://github.zhaw.ch/api/v3")
+        with self.assertRaisesRegex(errors.bad_request.ValidationError, "push it first"):
+            self.check(host="github.zhaw.ch", app=FakeApp(commit_present=False))
+
+    def test_an_app_on_another_host_needs_a_recorded_commit(self):
+        with self.assertRaisesRegex(errors.bad_request.ValidationError, "no commit is recorded"):
+            self.check(host="github.zhaw.ch", app=FakeApp(), commit=None)
+
+    def test_a_failing_call_to_another_hosts_app_refuses_the_job(self):
+        with self.assertRaises(errors.bad_request.ValidationError):
+            self.check(host="github.zhaw.ch", app=FakeApp(failing=True))
+
+    def test_a_token_on_another_host_needs_no_commit_and_asks_nothing(self):
+        self.check(host="gitlab.example.org", kind="token", commit=None)
+        self.app_of.assert_not_called()
+
+    def test_a_github_repository_read_with_a_token_still_needs_a_recorded_commit(self):
+        with self.assertRaisesRegex(errors.bad_request.ValidationError, "no commit is recorded"):
+            self.check(kind="token", commit=None)
 
     def test_no_repository_is_not_checked(self):
         with mock.patch.object(repositories, "record_use_quietly") as record:
