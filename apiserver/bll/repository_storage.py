@@ -20,7 +20,7 @@ from botocore.config import Config
 from apiserver.apierrors import errors
 from apiserver.bll import repositories as repos
 from apiserver.config_repo import config
-from apiserver.idp import public_origin
+from apiserver.idp import public_origin, repo_address
 from apiserver.idp.secrets import read_secret
 
 BUCKET = "dataset"
@@ -32,27 +32,38 @@ READ_ACTIONS = ["s3:GetObject"]
 WRITE_ACTIONS = ["s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]
 
 
-def _valid_repository(repository) -> bool:
+def _valid_segments(path) -> bool:
     """True for owner/name with safe characters only. fullmatch refuses a trailing newline; '.' and '..' are refused
     as segments so that no key can step out of the company prefix."""
-    if not isinstance(repository, str):
+    if not isinstance(path, str):
         return False
-    match = re.fullmatch(r"([^/]+)/([^/]+)", repository)
+    match = re.fullmatch(r"([^/]+)/([^/]+)", path)
     if match is None:
         return False
     return all(SEGMENT.fullmatch(part) and part not in (".", "..") for part in match.groups())
 
 
-def prefix_of(company: str, repository: str) -> str:
-    """The bucket path of a dataset, bucket name first: dataset/<company>/<owner>/<name>."""
-    return f"{BUCKET}/{company}/{repository}"
+def prefix_of(company: str, host: str, path: str) -> str:
+    """The bucket path of a dataset, bucket name first: dataset/<company>/@<host>/<owner>/<name>. The host is in it so that
+    two hosts with the same owner and name have two prefixes; '@' is not a key character of an owner or a name, so no owner
+    can write a name that looks like a host."""
+    return f"{BUCKET}/{company}/@{host}/{path}"
 
 
-def session_policy(prefix: str, level: str) -> dict:
-    """The session policy for one dataset prefix (``bucket/key/path``) at one level."""
+def legacy_prefix_of(company: str, path: str) -> str:
+    """The bucket path datasets had before the host was in it: dataset/<company>/<owner>/<name>. Every dataset made until then
+    is on GitHub and names this prefix in its committed DVC remote, so the keys of a github.com dataset reach it as well."""
+    return f"{BUCKET}/{company}/{path}"
+
+
+def session_policy(prefixes, level: str) -> dict:
+    """The session policy for one dataset prefix (``bucket/key/path``), or a list of them, at one level."""
     if level not in LEVELS:
         raise errors.bad_request.ValidationError("the level is read or read_write")
-    bucket, _, key = prefix.partition("/")
+    prefixes = [prefixes] if isinstance(prefixes, str) else list(prefixes)
+    parts = [prefix.partition("/") for prefix in prefixes]
+    bucket = parts[0][0]
+    keys = [key for _bucket, _, key in parts]
     actions = READ_ACTIONS + (WRITE_ACTIONS if level == "read_write" else [])
     return {
         "Version": "2012-10-17",
@@ -60,13 +71,13 @@ def session_policy(prefix: str, level: str) -> dict:
             {
                 "Effect": "Allow",
                 "Action": actions,
-                "Resource": [f"arn:aws:s3:::{bucket}/{key}/*"],
+                "Resource": [f"arn:aws:s3:::{bucket}/{key}/*" for key in keys],
             },
             {
                 "Effect": "Allow",
                 "Action": ["s3:ListBucket"],
                 "Resource": [f"arn:aws:s3:::{bucket}"],
-                "Condition": {"StringLike": {"s3:prefix": [key, f"{key}/*"]}},
+                "Condition": {"StringLike": {"s3:prefix": [pattern for key in keys for pattern in (key, f"{key}/*")]}},
             },
             {
                 "Effect": "Allow",
@@ -94,48 +105,79 @@ def _ttl() -> int:
     return int(config.get("apiserver.storage.dataset_credentials_ttl_sec"))
 
 
-def _authorize(company: str, user: str, repository: str, level: str, is_admin: bool) -> str:
-    """The bucket prefix the keys reach, when the caller may use the level.
+def _target(repository, address) -> tuple:
+    """(host, path) of the repository a request names: its full ``address`` in any spelling (it wins), else ``repository``,
+    which is owner/name on github.com as old clients write it. The path is exactly owner/name with safe characters."""
+    if address:
+        parsed = repo_address.parse(address)
+        if parsed is None:
+            raise errors.bad_request.ValidationError(
+                "the address is that of a hosted repository, for example https://github.com/owner/name"
+            )
+        host, path = parsed.host, parsed.path
+    elif repository:
+        host, path = "github.com", repository
+    else:
+        raise errors.bad_request.ValidationError("name the dataset repository by its address")
+    if not _valid_segments(path):
+        raise errors.bad_request.ValidationError(
+            "the repository is owner/name, with letters, digits, dots, dashes and underscores"
+        )
+    return host, path
+
+
+def _prefixes(company: str, host: str, path: str) -> list:
+    """The prefixes the keys of a repository reach, the one the response names first. A github.com repository also reaches the
+    prefix without a host, where every dataset made before the host was in the prefix keeps its files."""
+    found = [prefix_of(company, host, path)]
+    if host == "github.com":
+        found.append(legacy_prefix_of(company, path))
+    return found
+
+
+def _authorize(company: str, user: str, repository, level: str, is_admin: bool, address=None) -> list:
+    """The bucket prefixes the keys reach (the first is the dataset's own), when the caller may use the level.
 
     A kept repository is checked by what the caller holds on it (bll/repositories.level_of): ``read`` needs to see it,
     ``read_write`` to own it (or be the admin). A caller who sees a repository and one who does not get the same answer for a
-    missing one, so a hidden dataset does not reveal itself.
+    missing one, so a hidden dataset does not reveal itself. The repository is found by its address, host included.
 
     A repository with no record is new: ``read_write`` gets keys under the caller's own company prefix, so that a dataset can be
     created through the CLI before it is listed. ``read`` is refused.
     """
     if level not in LEVELS:
         raise errors.bad_request.ValidationError("the level is read or read_write")
-    if not _valid_repository(repository):
-        raise errors.bad_request.ValidationError(
-            "the repository is owner/name on GitHub, with letters, digits, dots, dashes and underscores"
-        )
+    host, path = _target(repository, address)
     if not SEGMENT.fullmatch(company or ""):
         raise errors.bad_request.ValidationError("the company id is not a valid key segment")
-    repo = repos.find(company, f"https://github.com/{repository}")
+    repo = repos.find(company, f"https://{host}/{path}")
     if repo is None:
         if level == "read":
             raise errors.bad_request.ValidationError("no such dataset")
-        return prefix_of(company, repository)
+        return _prefixes(company, host, path)
     held = repos.level_of(company, user, is_admin, repo)
     if held is None:
         raise errors.bad_request.ValidationError("no such dataset")
     if level == "read_write" and held != "collaborator":
         raise errors.forbidden.NoWritePermission("only the owner of a dataset or the admin may write to it")
-    return prefix_of(company, repo.path)
+    return _prefixes(company, repo.host, repo.path)
 
 
-def dataset_credentials(company: str, user: str, repository: str, level: str, is_admin: bool = False) -> dict:
-    """Temporary keys for one dataset's prefix at one level, with the public address of the store and the prefix."""
-    prefix = _authorize(company, user, repository, level, is_admin)
-    if any(ch in prefix for ch in "*?[]"):  # the prefix is a key path: a wildcard in it would widen the policy
+def dataset_credentials(
+    company: str, user: str, repository, level: str, is_admin: bool = False, address=None
+) -> dict:
+    """Temporary keys for one dataset's prefix at one level, with the public address of the store and the prefix. The dataset is
+    named by its ``address``, or by ``repository`` (owner/name on github.com) as old clients do."""
+    prefixes = _authorize(company, user, repository, level, is_admin, address)
+    prefix = prefixes[0]
+    if any(ch in p for p in prefixes for ch in "*?[]"):  # a prefix is a key path: a wildcard in it would widen the policy
         raise errors.bad_request.ValidationError("the dataset prefix is not a plain path")
     ttl = _ttl()
     issued = _sts().assume_role(
         RoleArn="arn:aws:iam::rustfs:role/dataset",
         RoleSessionName="dataset",
         DurationSeconds=ttl,
-        Policy=json.dumps(session_policy(prefix, level)),
+        Policy=json.dumps(session_policy(prefixes, level)),
     )["Credentials"]
     expires = issued["Expiration"]
     if isinstance(expires, datetime):

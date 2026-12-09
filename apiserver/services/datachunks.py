@@ -135,6 +135,7 @@ def get_dataset_credentials(call: APICall, company: str, request: DatasetCredent
         company=company,
         user=call.identity.user,
         repository=request.repository,
+        address=request.address,
         level=request.level,
         is_admin=call.identity.role in (Role.admin, Role.root),
     )
