@@ -78,7 +78,7 @@ def reader_for(repo: Repository, user: str, project_root: Optional[str] = None) 
     resolution = repos.resolve(repo, project_root, user)
     if resolution.state in (repos.ANONYMOUS, repos.NONE_NEEDED, repos.UNKNOWN):
         return GitReader(repo.host)
-    if resolution.state in (repos.ASSIGNED, repos.COMPANY):
+    if resolution.state == repos.ASSIGNED:
         answer = repos.token_for(repo, resolution)
         return GitReader(repo.host, answer.get("token"), answer.get("username"))
     raise errors.bad_request.ValidationError(f"the registry {repo.path} could not be read: {resolution.message}")

@@ -78,7 +78,6 @@ def world(monkeypatch):
     state = SimpleNamespace(company=company, root=root, private=False, reader=FakeReader(), reached=[])
     monkeypatch.setattr(store, "key_material", lambda: "test-key-material")
     _patch(monkeypatch, "is_private", lambda address: state.private)
-    _patch(monkeypatch, "_company_reach", lambda repo: (None, "no company GitHub App is set up"))
     monkeypatch.setattr(registry, "reader_for", lambda repo, user, project_root=None: state.reader)
     yield state
     for model in (Repository, RegistryEntry, Assignment, RepositoryCheck, Share, UserAccess, Task, Project, AuthUser):
@@ -194,7 +193,6 @@ def test_a_registry_is_read_with_the_credential_that_reads_it(world, monkeypatch
     monkeypatch.undo()
     monkeypatch.setattr(store, "key_material", lambda: "test-key-material")
     _patch(monkeypatch, "is_private", lambda address: True)
-    _patch(monkeypatch, "_company_reach", lambda repo: (None, "none"))
     repo = bll.record_use(world.company, REGISTRY, "registry", "owner", world.root)
     with pytest.raises(errors.bad_request.ValidationError, match="could not be read"):
         registry.reader_for(repo, "owner", world.root)  # private, and nobody assigned a credential
@@ -242,11 +240,19 @@ def test_a_dispatch_asks_about_a_private_repository_nobody_assigned_and_offers_t
     assert rows[0]["tasks"] == [task.id] and rows[0]["project_name"] == "P"
 
 
-def test_a_public_repository_is_marked_as_needing_a_decision_and_an_assigned_one_is_not(world, monkeypatch):
+def test_a_public_repository_is_dispatched_without_asking_and_an_unknown_one_asks(world, monkeypatch):
     world.private = False
     task = make_task(world, "member", datasets=[("cars", "acme/cars")])
     runs.publish_run(task)
-    assert runs.requirement(world.company, "member", [task.id], False)[0]["state"] == bll.ANONYMOUS
+    row = runs.requirement(world.company, "member", [task.id], False)[0]
+    assert row["state"] == bll.ANONYMOUS and not row["ask"]
+    world.private = None  # the host cannot be asked: kept answers are renewed by force
+    repo = Repository.objects(company=world.company).first()
+    bll.anonymous(repo, force=True)
+    row = runs.requirement(world.company, "member", [task.id], False)[0]
+    assert row["state"] == bll.UNKNOWN and row["ask"]
+    world.private = False
+    bll.anonymous(repo, force=True)
     repo = Repository.objects(company=world.company).first()
     bll.assign(world.company, "owner", repo.id, none_needed=True)
     row = runs.requirement(world.company, "member", [task.id], False)[0]

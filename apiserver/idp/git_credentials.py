@@ -1,8 +1,9 @@
-"""Git credentials for hosts other than GitHub, stored encrypted in the backend database.
+"""Company Git tokens (username and secret for a Git host), stored encrypted in the backend database as company credentials.
 
 The encryption key is the secret git_credentials_key in the secrets directory: never the database, never the
 repository. Credentials are write-only: the API can set, replace, delete and list them, but no call returns a secret.
-A secret is decrypted only to answer devices.git_token for the one repository of a task, and is never logged.
+A token is used only when it is assigned to a repository (bll/repository_access): its host and path are a label for what it is
+for, never a rule that picks it. A secret is decrypted only to answer a token request for one repository, and is never logged.
 """
 
 import base64
@@ -10,8 +11,6 @@ import hashlib
 import re
 import uuid
 from datetime import datetime
-from typing import Iterable, Tuple
-from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -78,28 +77,6 @@ def normalise_path(path: str) -> str:
     return value
 
 
-def host_and_path(repository: str) -> Tuple[str, str]:
-    """The host (with its port) and the path of a repository URL, in lower case, without user information,
-    '.git' or slashes at either end. A URL without a scheme is taken as HTTPS."""
-    parts = urlsplit(repository if "://" in repository else f"https://{repository}")
-    host = parts.netloc.rsplit("@", 1)[-1].lower()
-    path = parts.path.strip("/").lower()
-    if path.endswith(".git"):
-        path = path[:-4]
-    return host, path.strip("/")
-
-
-def covers(prefix: str, path: str) -> bool:
-    """Whether a stored path prefix covers a repository path. Matching is by whole path segments."""
-    return prefix == "" or path == prefix or path.startswith(prefix + "/")
-
-
-def most_specific(entries: Iterable, path: str):
-    """The entry with the longest path prefix covering the path, or None."""
-    matches = [entry for entry in entries if covers(entry.path, path)]
-    return max(matches, key=lambda entry: len(entry.path), default=None)
-
-
 def _view(entry) -> dict:
     """What the API may say about a stored credential: never the secret."""
     return {
@@ -159,19 +136,3 @@ def delete_credential(company: str, host: str, path: str, actor: str) -> int:
 
 def list_credentials(company: str) -> list:
     return [_view(entry) for entry in _company_tokens(company).order_by("host", "path")]
-
-
-def find_credential(company: str, repository: str):
-    """The company's stored credential that applies to a repository URL, or None."""
-    host, path = host_and_path(repository)
-    return most_specific(_company_tokens(company, host), path)
-
-
-def secret_of(entry) -> str:
-    """The decrypted secret, for an answer to devices.git_token only."""
-    try:
-        return decrypt(entry.secret, key_material())
-    except CredentialUnreadable:
-        raise errors.server_error.ConfigError(
-            reason=f"the stored Git credential for {entry.host} cannot be read with the current {KEY_SECRET}"
-        ) from None

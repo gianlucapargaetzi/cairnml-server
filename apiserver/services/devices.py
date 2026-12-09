@@ -280,8 +280,8 @@ def job_token(call: APICall, _company, request: JobTokenRequest):
 
 @endpoint("devices.git_token", request_data_model=GitTokenRequest)
 def git_token(call: APICall, company, request: GitTokenRequest):
-    """A read-only token for the task's repository, for the job or the agent running it. On GitHub that is a
-    GitHub App token; on another host it is the Git credential stored for the host (and path prefix)."""
+    """A read-only token for the task's repository, for the job or the agent running it: the token of the credential assigned to
+    the repository (a GitHub App token, or a Git token), or none when the repository is public and nothing is assigned."""
     claims = Token.decode(_bearer(call))
     task = Task.objects(id=request.task).first()
     try:

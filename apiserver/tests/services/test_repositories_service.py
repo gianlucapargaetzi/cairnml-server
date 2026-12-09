@@ -56,7 +56,6 @@ def world(monkeypatch):
     monkeypatch.setattr(store, "key_material", lambda: "test-key-material")
     _patch(monkeypatch, "is_private", lambda address: state.private)
     _patch(monkeypatch, "_check_reads", lambda entry, repo: None)
-    _patch(monkeypatch, "_company_reach", lambda repo: (None, "no company GitHub App is set up"))
 
     def record_audit(actor, action, **detail):
         state.audits.append((actor, action))

@@ -19,11 +19,10 @@ from apiserver.idp import repo_address
 log = logging.getLogger(__name__)
 
 
-ASSIGNED, NONE_NEEDED, ANONYMOUS, COMPANY, UNKNOWN, UNREACHABLE = (
+ASSIGNED, NONE_NEEDED, ANONYMOUS, UNKNOWN, UNREACHABLE = (
     "assigned",
     "none_needed",
     "anonymous",
-    "company",
     "unknown",
     "unreachable",
 )

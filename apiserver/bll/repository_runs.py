@@ -26,8 +26,9 @@ SECTION = "Datasets"
 
 DATASET_KEY, REGISTRY_KEY = "repo", "external_repo"
 
-NEEDS_DECISION = (repos.ANONYMOUS, repos.UNKNOWN, repos.UNREACHABLE)
-""" The states in which the web app asks before a dispatch: nothing is assigned and the company's access does not reach it """
+NEEDS_DECISION = (repos.UNKNOWN, repos.UNREACHABLE)
+""" The states in which the web app asks before a dispatch: a private (or unknown) repository with no usable credential assigned.
+A public repository is dispatched without asking. """
 
 
 def address_of(value: str) -> str:

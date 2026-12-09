@@ -216,7 +216,8 @@ def job_agent(tmp_path_factory, admin_account, client_home):
 
 @pytest.fixture(scope="module")
 def github_app(client_home):
-    """The owner's GitHub App, added to the stack as the company's App for the module's github tests and removed after.
+    """The owner's GitHub App, added to the stack as a company App for the module's github tests and removed after. It reads a
+    repository only when a test assigns it to it (support/github.assign_to).
     Needs CAIRNML_E2E_GITHUB_REPO and the files named by CAIRNML_E2E_GITHUB_APP_ID_FILE and ..._APP_KEY_FILE (E2E.md)."""
     api = workspace.device_api(client_home)
     app = github_support.add_company_app(api, workspace.new_name("github-app"))

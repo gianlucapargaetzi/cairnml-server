@@ -3,9 +3,8 @@ from unittest import TestCase, mock
 
 import requests
 
-from apiserver.apierrors import errors
 from apiserver.idp import repo_visibility
-from apiserver.idp.repo_visibility import _probe_url, check_readable, is_private
+from apiserver.idp.repo_visibility import _probe_url, is_private
 
 PUBLIC = "93.184.216.34"  # a public address (example.com), used with the resolver mocked
 GIT_ADVERTISEMENT = "application/x-git-upload-pack-advertisement"
@@ -217,51 +216,3 @@ class TestIsPrivate(TestCase):
         with resolving(PUBLIC), fetching(response(200)) as fetch:
             is_private("https://user:secret@gitlab.example.org/team/proj")
         self.assertNotIn("secret", str(fetch.call_args))
-
-
-class TestCheckReadable(TestCase):
-    def test_a_public_repository_is_accepted_without_credentials(self):
-        with (
-            mock.patch.object(repo_visibility, "is_private", return_value=False),
-            mock.patch.object(repo_visibility.store, "find_credential") as find,
-        ):
-            check_readable("c1", REPO)
-        find.assert_not_called()
-
-    def test_a_host_that_cannot_be_asked_is_refused_without_credentials(self):
-        with (
-            mock.patch.object(repo_visibility, "is_private", return_value=None),
-            mock.patch.object(repo_visibility.store, "find_credential", return_value=None),
-        ):
-            with self.assertRaises(errors.bad_request.ValidationError) as ctx:
-                check_readable("c1", REPO)
-        self.assertIn("gitlab.example.org", str(ctx.exception))
-
-    def test_a_blocked_address_is_refused_like_an_unreachable_host(self):
-        with resolving("10.0.0.4"), mock.patch.object(repo_visibility.store, "find_credential", return_value=None):
-            with self.assertRaises(errors.bad_request.ValidationError):
-                check_readable("c1", REPO)
-
-    def test_a_private_repository_without_credentials_is_refused_naming_the_host(self):
-        with (
-            mock.patch.object(repo_visibility, "is_private", return_value=True),
-            mock.patch.object(repo_visibility.store, "find_credential", return_value=None),
-        ):
-            with self.assertRaises(errors.bad_request.ValidationError) as ctx:
-                check_readable("c1", REPO)
-        self.assertIn("gitlab.example.org", str(ctx.exception))
-        self.assertIn("git_credentials.set", str(ctx.exception))
-
-    def test_a_private_repository_with_stored_credentials_is_accepted(self):
-        with (
-            mock.patch.object(repo_visibility, "is_private", return_value=True),
-            mock.patch.object(repo_visibility.store, "find_credential", return_value=object()),
-        ):
-            check_readable("c1", REPO)
-
-    def test_an_unreachable_host_with_stored_credentials_is_accepted(self):
-        with (
-            mock.patch.object(repo_visibility, "is_private", return_value=None),
-            mock.patch.object(repo_visibility.store, "find_credential", return_value=object()),
-        ):
-            check_readable("c1", REPO)

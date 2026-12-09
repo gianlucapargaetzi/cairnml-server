@@ -2,9 +2,10 @@
 the one place that audits the answer.
 
 A hosted repository (one of the repositories the server records: GitHub or another host) is read as bll/repositories says:
-the project owner's assignment, else the user's own, else without a credential when the host allows it, else the company's
-access. Any other address is read with the Git credentials stored for its host (and path prefix). A refusal says why, in
-the words the caller shows; the audit records of git_token (issued, public, refused) are unchanged.
+the project owner's assignment, else the user's own, else without a credential when the repository is public. A credential is
+used only when it is assigned. Any other address (one that names no hosted repository) has nothing to assign a credential to and
+is refused. A refusal says why, in the words the caller shows; the audit records of git_token (issued, public, refused) are
+unchanged.
 """
 
 from dataclasses import dataclass
@@ -13,21 +14,23 @@ from typing import Any, Optional, Union
 from apiserver.apierrors import errors
 from apiserver.bll import repositories as repositories_bll
 from apiserver.bll.dataset_layout import verify_dataset
-from apiserver.idp import git_credentials as store
 from apiserver.idp.audit import record as audit
 from apiserver.idp.git_reader import GitReader
 
-STORED = "stored"  # the address is not a hosted repository: a Git credential stored for its host is used
-HOSTED = "hosted"  # a hosted repository, read with an access record, a fallback or no credential
+HOSTED = "hosted"  # a hosted repository, read with its assigned credential or none
+NOT_HOSTED = "not-hosted"  # the address names no hosted repository: no credential can be assigned to it
 DATASET_NOT_HOSTED = "dataset-not-hosted"
+
+NOT_HOSTED_REASON = (
+    "this address is not a repository the server records, so no credential applies to it. Use an address such as "
+    "https://host/owner/name; then you can assign a credential to it"
+)
 
 
 @dataclass(frozen=True)
 class Granted:
     answer: dict  # {"token", "expires_at", "username"}
-    path: str  # STORED or HOSTED
-    host: str = ""  # STORED: the stored credential's host and path
-    stored_path: str = ""
+    path: str  # HOSTED
     repo: Any = None  # HOSTED: the repository record
     entry_id: str = ""  # HOSTED: the access record that was used, "" when none
     entry_kind: str = ""  # HOSTED: "app" or "token", "" when none
@@ -42,19 +45,6 @@ class Refused:
 
 
 Decision = Union[Granted, Refused]
-
-
-def _stored(company: str, repository: str) -> Decision:
-    host, _path = store.host_and_path(repository)
-    entry = store.find_credential(company, repository)
-    if entry is None:
-        return Refused(reason="no Git credentials stored", path=STORED)
-    return Granted(
-        answer={"token": store.secret_of(entry), "expires_at": None, "username": entry.username},
-        path=STORED,
-        host=entry.host,
-        stored_path=entry.path,
-    )
 
 
 def _hosted(company: str, repo, project: Optional[str], read_user: str) -> Decision:
@@ -85,7 +75,7 @@ def access_for(
     if repo is None:
         if dataset:
             return Refused(reason="the repository is not a hosted git repository", path=DATASET_NOT_HOSTED)
-        return _stored(company, repository)
+        return Refused(reason=NOT_HOSTED_REASON, path=NOT_HOSTED)
     return _hosted(company, repo, project, read_user)
 
 
@@ -115,25 +105,8 @@ def issue_for_task(
     if isinstance(decision, Refused):
         if decision.path == DATASET_NOT_HOSTED:
             raise errors.bad_request.ValidationError(decision.reason)
-        if decision.path == STORED:
-            host, _path = store.host_and_path(repository)
-            audit(actor, "git_token.refused", ip=ip, company=company, task=task_id, host=host, reason=decision.reason)
-            raise errors.bad_request.ValidationError(
-                f"no Git credentials are stored for {host}: an admin adds them with the git_credentials.set call"
-            )
         audit(actor, "git_token.refused", ip=ip, company=company, device=device, task=task_id, reason=decision.reason)
         raise errors.bad_request.ValidationError(decision.reason)
-    if decision.path == STORED:
-        audit(
-            actor,
-            "git_token.issued",
-            ip=ip,
-            company=company,
-            task=task_id,
-            host=decision.host,
-            path=decision.stored_path,
-        )
-        return decision.answer
     repo, answer = decision.repo, decision.answer
     if requested_repository and "registry" not in repo.roles and decision.entry_kind == "app":
         try:

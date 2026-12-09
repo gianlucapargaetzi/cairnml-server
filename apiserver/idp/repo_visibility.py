@@ -1,7 +1,6 @@
-"""The check made when a job on a Git host other than GitHub is submitted. A private repository needs Git
-credentials stored for its host (or path prefix); without them the job is refused at once, naming the host.
-A public repository is accepted. A repository whose host cannot be asked, or whose address is refused by the
-probe rules below, is not known to be public, so it is refused without credentials too.
+"""Whether a Git host serves a repository without a credential (``is_private``): the answer that decides whether a repository
+is public. A repository whose host cannot be asked, or whose address is refused by the probe rules below, is unknown, not
+private.
 
 The host is asked anonymously with the smart HTTP discovery request that every Git host serves. A host that
 answers with the upload-pack advertisement allows anonymous reads; one that refuses (401, 403, 404, or a sign-in
@@ -22,8 +21,6 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from apiserver.config_repo import config
-from apiserver.idp import git_credentials as store
-from apiserver.idp.access_refused import AccessRefused
 
 log = logging.getLogger("cairnml.idp.repo_visibility")
 PROBE_TIMEOUT_SEC = 10
@@ -184,19 +181,3 @@ def is_private(repository: str) -> Optional[bool]:
         return None
     public = response.status_code == 200 and response.headers.get("Content-Type", "").startswith(ADVERTISEMENT)
     return not public
-
-
-def check_readable(company: str, repository: str) -> None:
-    """Raise a validation error unless the repository is known to be public or Git credentials are stored for it.
-    A private repository, or one whose host cannot be asked, needs credentials."""
-    if is_private(repository) is False:
-        return
-    if store.find_credential(company, repository) is not None:
-        return
-    host, _path = store.host_and_path(repository)
-
-    raise AccessRefused(
-        f"the repository on {host} is private or cannot be checked, and no Git credentials are stored for {host}: "
-        "an admin adds them with the git_credentials.set call (the web app's Settings page), or the repository "
-        "must be public and reachable from the server"
-    )

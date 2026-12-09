@@ -168,8 +168,8 @@ def list_for(company: str, user: str) -> dict:
 
 
 def company_apps(company: str = None) -> list:
-    """The company's GitHub Apps, as (entry, key) pairs in the order they were added. They are the company's access that every
-    repository check falls back to; each key is decrypted for this call only."""
+    """The company's GitHub Apps, as (entry, key) pairs in the order they were added; each key is decrypted for this call only.
+    They are ordinary credentials that any user may assign: nothing reads a repository with one that is not assigned."""
     query = UserAccess.objects(scope="company", kind="app")
     if company:
         query = query.filter(company=company)

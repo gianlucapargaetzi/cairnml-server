@@ -12,7 +12,6 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from apiserver.apierrors import errors
-from apiserver.bll import user_access
 from apiserver.bll import access, repositories as bll
 from apiserver.database.model.audit import AuditEvent
 from apiserver.database.model.auth import AuthUser
@@ -50,7 +49,7 @@ URL = "https://github.com/acme/proj"
 @pytest.fixture
 def world(monkeypatch):
     """A company with an admin, a project owned by ``owner`` with ``member`` in it, and two outsiders. GitHub is replaced: the host
-    says a repository is private, a credential reads every repository, and the company has no App."""
+    says a repository is private, a credential reads every repository, and nothing is read unless it is assigned."""
     company = f"c-rep-{uuid4().hex[:8]}"
     now = datetime.utcnow()
     for user, role in (
@@ -80,8 +79,6 @@ def world(monkeypatch):
         other_root=other_root,
         private=True,
         reads=True,
-        apps=[],
-        reach=(None, "no company GitHub App is set up"),
         probes=[],
     )
 
@@ -96,8 +93,6 @@ def world(monkeypatch):
     monkeypatch.setattr(store, "key_material", lambda: "test-key-material")
     _patch(monkeypatch, "is_private", fake_private)
     _patch(monkeypatch, "_check_reads", fake_check_reads)
-    _patch(monkeypatch, "_company_reach", lambda repo: state.reach)
-    monkeypatch.setattr(user_access, "company_apps", lambda company=None: state.apps)
     yield state
     for model in (
         Repository,
@@ -443,6 +438,68 @@ def test_a_credential_the_owner_assigned_that_cannot_be_used_is_not_replaced_by_
     assert answer.state == bll.UNREACHABLE and "no longer exists" in answer.message
 
 
+def test_a_failing_app_on_a_public_repository_is_read_without_a_credential_with_a_warning(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    world.private = False
+    world.reads = False  # the App is no longer installed on it
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ANONYMOUS and answer.warning and answer.entry is None
+    assert "not installed" in answer.message and "cred owner-cred" in answer.message
+    assert bll.token_for(repo, answer)["token"] is None
+
+
+def test_a_deleted_credential_on_a_public_repository_is_read_without_a_credential_with_a_warning(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    UserAccess.objects(id="owner-cred").delete()
+    world.private = False
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ANONYMOUS and answer.warning and "no longer exists" in answer.message
+
+
+def test_a_failing_assignment_on_a_private_repository_stays_unreadable_with_the_reason(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    UserAccess.objects(id="owner-cred").delete()
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.UNREACHABLE and "no longer exists" in answer.message
+    with pytest.raises(errors.bad_request.ValidationError):
+        bll.token_for(repo, answer)
+
+
+def test_a_failing_assignment_stays_unreadable_when_the_host_cannot_be_asked(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    UserAccess.objects(id="owner-cred").delete()
+    world.private = None
+    assert resolve(world, repo, "member").state == bll.UNREACHABLE
+
+
+def test_a_working_app_on_a_public_repository_is_still_used(world):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    world.private = False
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ASSIGNED and not answer.warning and answer.entry.id == "owner-cred"
+
+
+def test_checking_a_public_repository_with_a_failing_assignment_stores_the_reason(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "mine")
+    world.private = False
+    world.reads = False
+    bll.check(world.company, "member", False, repo.id)
+    found = shown(world, "member", repo)
+    assert "not installed" in found["state_message"]
+
+
 def test_a_repository_the_host_clones_without_a_credential_needs_none(world):
     world.private = False
     repo = use(world)
@@ -456,20 +513,39 @@ def test_none_needed_is_read_without_a_credential(world):
     assert resolve(world, repo, "member").state == bll.NONE_NEEDED
 
 
-def test_the_company_app_reads_a_private_repository_nobody_assigned_with_a_warning(world):
-    repo = use(world)
-    world.reach = (SimpleNamespace(label="App A", id="app-a"), None)
-    answer = resolve(world, repo, "member")
-    assert answer.state == bll.COMPANY and answer.warning and "App A" in answer.message
+def test_a_company_app_nobody_assigned_reads_nothing_on_any_host(world):
+    credential(world, "company-app", "company", scope="company")
+    for url in (URL, "https://github.zhaw.ch/acme/proj"):
+        repo = use(world, url=url)
+        answer = resolve(world, repo, "member")
+        assert answer.state == bll.UNREACHABLE and not answer.warning and answer.entry is None
+        assert "assign a credential" in answer.message
+        with pytest.raises(errors.bad_request.ValidationError, match="assign a credential") as refused:
+            bll.token_for_job(world.company, repo, world.root, "member")
+        assert repo.path in str(refused.value)
 
 
-def test_a_private_repository_nobody_reaches_is_not_readable(world):
+def test_a_company_app_and_a_company_token_read_when_they_are_assigned_on_any_host(world):
+    credential(world, "company-app", "company", scope="company")
+    credential(world, "company-token", "company", scope="company", kind="token")
+    reads = (
+        (URL, "company-app"),
+        ("https://github.zhaw.ch/acme/proj", "company-app"),
+        ("https://gitlab.example.org/acme/proj", "company-token"),
+    )
+    for url, entry in reads:
+        repo = use(world, url=url)
+        bll.assign(world.company, "owner", repo.id, entry)
+        answer = resolve(world, repo, "member")
+        assert answer.state == bll.ASSIGNED and answer.entry.id == entry and not answer.warning
+
+
+def test_a_private_repository_nobody_assigned_is_not_readable(world):
     repo = use(world)
     answer = resolve(world, repo, "member")
     assert answer.state == bll.UNREACHABLE and "no credential is assigned" in answer.message
-    # the text must not suggest that the company App is the only way in: the user's own credential is enough
-    assert "Assigning your own credential is enough" in answer.message
-    assert "no company GitHub App is set up" in answer.message  # the reason stays, as the fallback's explanation
+    assert "assign a credential" in answer.message
+    assert not hasattr(bll, "COMPANY")
 
 
 def test_a_host_that_cannot_be_asked_is_unknown_and_never_refused(world):
@@ -1057,6 +1133,17 @@ def test_a_refusal_by_github_is_not_retried(world, monkeypatch, refusal):
     with pytest.raises(errors.bad_request.ValidationError):
         bll._app_token(app, repo, "the GitHub App x")
     assert app.calls == 1 and pauses == []
+
+
+def test_a_private_repository_whose_assigned_app_is_not_installed_is_refused_with_that_reason(world, monkeypatch):
+    credential(world, "owner-cred", "owner")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    _patch(monkeypatch, "_app_of", lambda entry: FakeApp(RepoNotAccessible("acme/proj")))
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.ASSIGNED  # the failure shows when the credential is tried, with its reason
+    with pytest.raises(errors.bad_request.ValidationError, match="cred owner-cred is not installed on acme/proj"):
+        bll.token_for_job(world.company, repo, world.root, "member")
 
 
 def test_a_timeout_is_not_retried(world, monkeypatch):

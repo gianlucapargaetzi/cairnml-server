@@ -130,12 +130,9 @@ def test_job_clones_the_recorded_commit_and_reports_it(client_home, project, che
     api = workspace.device_api(client_home)
     # the job's container clones the remote, so the remote is served on an address the container can reach
     with git.served(checkout["remote"].parent) as base:
-        # The server never contacts a loopback address, so it cannot see that this repository is readable, and it
-        # refuses a job on a host it cannot check without stored Git credentials (repo_visibility). The admin stores
-        # one for this host, as an admin does for a private repository. git:// sends no credential, so the clone is
-        # anonymous, as the daemon allows.
-        host = base.removeprefix("git://")
-        api.authed("git_credentials.set", {"host": host, "username": "e2e", "secret": "e2e-unused"})
+        # The server never contacts a loopback address, so it cannot see whether this repository is public, and a host it
+        # cannot ask never refuses a job. No credential is assigned: git:// sends none, so the clone is anonymous, as the
+        # daemon allows.
         git.git(work, "remote", "set-url", "origin", f"{base}/{checkout['remote'].name}")
         try:
             run = run_json(
@@ -147,14 +144,13 @@ def test_job_clones_the_recorded_commit_and_reports_it(client_home, project, che
             # the first job of a run is cold: the agent builds its environment in the container (E2E.md, speed item 8)
             record = jobs.wait_for(api, run["task_id"], jobs.FINAL, timeout=COLD_JOB_TIMEOUT_SEC)
         finally:
-            api.authed("git_credentials.delete", {"host": host})
             git.git(work, "remote", "set-url", "origin", checkout["remote"].as_posix())
     assert record["status"] == "completed", jobs.explain(api, run["task_id"], record)
     assert record["script"]["version_num"] == checkout["commit"], "the job must report the commit it cloned"
 
 
-def test_repository_on_github_is_refused_at_enqueue_without_the_app(client_home, project, checkout):
-    """docs/e2e_testing/E2E.md and README: a job whose repository is on GitHub is refused when enqueued unless the GitHub App is set up (or a credential is shared with the project). By design the refusal does not reject the call: the task is listed as Failed, with the reason (server commit 0d12a558, apiserver/bll/task/task_operations.py).
+def test_repository_on_github_is_refused_at_enqueue_without_an_assigned_credential(client_home, project, checkout):
+    """README: a job whose private repository has no credential assigned is refused when enqueued, whether or not the company has a GitHub App. By design the refusal does not reject the call: the task is listed as Failed, with the reason (apiserver/bll/task/task_operations.py).
 
     Expect: The enqueue queues nothing, and the task is Failed with the status reason "access refused" and a message that names GitHub.
     """
@@ -210,9 +206,14 @@ def test_a_repository_the_app_cannot_read_is_refused(client_home, project, githu
         str(checkout / "job_script.py"),
         ["--project", project, "--name", new_name("private-repo"), "--git", "--scalars", "1"],
     )
-    jobs.enqueue(client_home, run["task_id"])
     api = workspace.device_api(client_home)
-    record = jobs.wait_for(api, run["task_id"], jobs.FINAL)
+    address = f"https://github.com/{repo}"
+    github_support.assign_to(api, github_app, address)  # the App is what reads it: nothing else would
+    try:
+        jobs.enqueue(client_home, run["task_id"])
+        record = jobs.wait_for(api, run["task_id"], jobs.FINAL)
+    finally:
+        github_support.unassign(api, address)
     assert record["status"] == "failed", jobs.explain(api, run["task_id"], record)
     assert record.get("status_message"), record
     assert "x-access-token" not in str(record.get("status_message", ""))
