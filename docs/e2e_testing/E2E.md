@@ -46,8 +46,10 @@ tests/e2e/docker/run.sh --down                 # remove the environment: contain
     Workflows set to read and write (the dataset tests publish to it). It is the owner's real repository: use one made for
     this.
   - `CAIRNML_E2E_GITHUB_APP_ID_FILE` and `CAIRNML_E2E_GITHUB_APP_KEY_FILE`, the paths of two files outside every repository:
-    the App's id and its private key (`.pem`). The suite adds the App to its stack as the company's App (`user_access.add_app`,
+    the App's id and its private key (`.pem`). The suite adds the App to its stack as a company App (`user_access.add_app`,
     as the admin does in the web app) when the first github test of a module needs it, and removes it when the module ends.
+    A company App reads nothing by itself: a test that needs it to read a repository assigns it to that repository
+    (`repositories.assign`); the server has no company or host fallback.
     The key is read only to be sent to the server; it is never printed or logged. Keep
     the files private (mode 600).
   - `CAIRNML_E2E_GITHUB_PRIVATE_REPO=owner/name` (optional), a private repository the App is not installed on. Without it the
@@ -197,7 +199,7 @@ Two services also listen on their own loopback ports, which the suite uses and c
 | `support/client.py` | A person's machine: `client.init()` runs `cairnml init`, and `whoami`, `logout` and the key helpers. |
 | `support/agent.py` | A machine that runs jobs: `agent.init()` runs `cairnml-agent init`, and `AgentMachine` runs the managed daemon as a process, with the timers and the shared cache folders of the isolated environment. |
 | `support/git.py` | Local git repositories: a bare remote and a checkout of it. |
-| `support/github.py` | The test repository on github.com and the GitHub App's files, named by the environment; adds the App to the stack as the company's App. |
+| `support/github.py` | The test repository on github.com and the GitHub App's files, named by the environment; adds the App to the stack as a company App and assigns it to a repository. |
 | `support/workspace.py`, `support/jobs.py` | Running the example scripts and reading their JSON result (the last JSON line); enqueueing and following jobs. |
 | `support/report.py` | The report: one row per test, with its description, expectation, outcome and duration. |
 | `support/failures.py` | The evidence of a failing test: the API server's log and the agents' logs, copied out of the stack at the moment of the failure (see Failure artifacts). |

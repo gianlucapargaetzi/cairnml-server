@@ -85,7 +85,7 @@ Section 2 of E2E.md. One task uploads every kind of artifact; each check reads i
 
 ## test_06_git.py: git-managed and unmanaged code
 
-Section 4 of E2E.md. The repositories are local (a bare remote and a checkout); the two GitHub tests need GitHub and the GitHub App (E2E.md, "GitHub tests"), and only read.
+Section 4 of E2E.md. The repositories are local (a bare remote and a checkout); the two GitHub tests need GitHub and the GitHub App (E2E.md, "GitHub tests"), and only read; the App is assigned to the repository it reads (credentials are used only when assigned).
 
 | Test | Checks |
 |---|---|
@@ -94,8 +94,8 @@ Section 4 of E2E.md. The repositories are local (a bare remote and a checkout); 
 | `test_script_outside_git_is_recorded_without_a_repository` | A script outside git has no repository recorded, and its code is kept with the run. |
 | `test_checkout_without_a_remote_records_commit_but_no_url` | A checkout with no remote records its commit and no URL. |
 | `test_job_clones_the_recorded_commit_and_reports_it` | A job clones the recorded commit and reports it. |
-| `test_repository_on_github_is_refused_at_enqueue_without_the_app` | Enqueueing a github.com repository queues nothing and leaves the task Failed, with the reason "access refused" and a message that names GitHub. |
-| `test_a_repository_the_app_cannot_read_is_refused` | **Skip** unless `CAIRNML_E2E_GITHUB_REPO` is set. A job whose repository the App cannot read (`CAIRNML_E2E_GITHUB_PRIVATE_REPO`, or a name that does not exist under the test repository's owner) is Failed with a message, and no token is in the message. |
+| `test_repository_on_github_is_refused_at_enqueue_without_an_assigned_credential` | Enqueueing a private github.com repository with no credential assigned queues nothing and leaves the task Failed, with the reason "access refused" and a message that names GitHub. |
+| `test_a_repository_the_app_cannot_read_is_refused` | **Skip** unless `CAIRNML_E2E_GITHUB_REPO` is set. A job whose repository the assigned App cannot read (`CAIRNML_E2E_GITHUB_PRIVATE_REPO`, or a name that does not exist under the test repository's owner) is Failed with a message, and no token is in the message. |
 | `test_a_client_device_cannot_get_a_repository_token` | **Skip** unless `CAIRNML_E2E_GITHUB_REPO` is set. A person's machine gets no repository token for a repository the App can read. |
 
 ## test_07_datasets_models.py: datasets and models

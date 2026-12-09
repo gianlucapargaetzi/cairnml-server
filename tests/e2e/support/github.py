@@ -1,7 +1,8 @@
 """The GitHub App and the test repository of the github tests (docs/e2e_testing/E2E.md, "GitHub tests").
 
-The suite's stack has no GitHub App of its own. A test that needs one adds the owner's App to the stack as the company's
-App, through the API as the admin does in the web app, and removes it again. The App's id and private key are files on the
+The suite's stack has no GitHub App of its own. A test that needs one adds the owner's App to the stack as a company App,
+through the API as the admin does in the web app, and removes it again. A company App reads nothing by itself: a credential is
+used only when it is assigned, so a test that needs it to read a repository assigns it to that repository (assign_to). The App's id and private key are files on the
 machine that runs the suite: their paths are in the environment, and the key is read only to be sent to the server. It is
 never printed, logged or kept in a repository.
 
@@ -55,6 +56,16 @@ def add_company_app(api: Api, label: str) -> GitHubApp:
         {"label": label, "app_id": _read(APP_ID_FILE_ENV), "key": _read(APP_KEY_FILE_ENV), "scope": "company"},
     )["access"]
     return GitHubApp(repo=repo, credential=added["id"])
+
+
+def assign_to(api: Api, app: GitHubApp, address: str) -> None:
+    """Assigns the App to the repository the server recorded for the address (a run or a dataset records it). Without an
+    assignment the repository is read with no credential: the server has no company or host fallback."""
+    api.authed("repositories.assign", {"ref": address, "credential": app.credential})
+
+
+def unassign(api: Api, address: str) -> None:
+    api.authed("repositories.unassign", {"ref": address})
 
 
 def new_branch_prefix() -> str:
