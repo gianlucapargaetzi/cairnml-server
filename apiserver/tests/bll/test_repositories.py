@@ -31,6 +31,7 @@ from apiserver.idp.github import (
     InstallationToken,
     RepoNotAccessible,
 )
+from apiserver.bll.repository_access import _check_reads as real_check_reads  # the fixture replaces the module's own
 from apiserver.tests.db import ensure_db
 
 
@@ -329,13 +330,18 @@ def test_a_shared_repository_takes_company_credentials_only(world):
     assert [c["id"] for c in bll.view(world.company, "member", False, repo)["credentials"]] == ["company"]
 
 
-def test_a_credential_that_cannot_read_the_repository_is_refused(world):
+def test_a_credential_that_cannot_read_the_repository_is_saved_and_the_row_shows_why(world):
     credential(world, "mine", "member")
     repo = use(world)
     world.reads = False
-    with pytest.raises(errors.bad_request.ValidationError, match="not installed"):
-        bll.assign(world.company, "member", repo.id, "mine")
-    assert Assignment.objects(company=world.company).count() == 0
+    assert bll.assign(world.company, "member", repo.id, "mine").credential == "mine"  # not refused: the host decides when it is tried
+    row = bll.view(world.company, "member", False, repo)
+    assert row["state"] == "no_access" and "not installed on acme/proj" in row["state_message"]
+    assert [a["readable"] for a in row["assignments"] if a["mine"]] == [False]
+    world.reads = True  # a credential that reads it replaces the earlier result
+    bll.assign(world.company, "member", repo.id, "mine")
+    row = bll.view(world.company, "member", False, repo)
+    assert row["state"] == "ok" and row["state_message"] == ""
 
 
 def test_none_needed_needs_a_repository_the_host_clones_without_a_credential(world):
@@ -620,8 +626,8 @@ def test_checking_shows_the_callers_own_result(world, monkeypatch):
     assert [a["readable"] for a in owner["assignments"] if a["mine"]] == [
         False
     ]  # the closed lock is on the owner's own row
-    member = shown(world, "member", repo)  # has not checked: what a repository nobody checked shows
-    assert member["state"] == "ok" and member["state_message"] == "" and member["last_checked"] is None
+    member = shown(world, "member", repo)  # has not checked by hand: what their own assignment found when it was made
+    assert member["state"] == "ok" and member["state_message"] == ""
     assert all(a["readable"] for a in member["assignments"])
     shared = Repository.objects.get(id=repo.id)  # the record everybody shares was not written
     assert shared.state == "ok" and shared.state_message == "" and shared.last_checked is None
@@ -676,6 +682,7 @@ def test_a_legacy_shared_state_does_not_hide_the_callers_own_result(world):
     credential(world, "good", "member")
     repo = use(world)
     bll.assign(world.company, "member", repo.id, "good")
+    RepositoryCheck.objects(repository=repo.id).delete()  # a repository whose state predates the stored checks: nobody of theirs checked
     Repository.objects(id=repo.id).update(state="no_access", state_message="left by a check of somebody else")
     assert shown(world, "member", repo)["state"] == "no_access"  # nobody of theirs checked: what they see today
     bll.check(world.company, "member", False, repo.id)
@@ -1164,7 +1171,7 @@ def test_deleting_a_user_leaves_no_orphan(world):
         created=now,
     ).save()
     Device(id=uuid4().hex, user="member", company=world.company, public_key="pem", created=now).save()
-    RepositoryCheck(id=uuid4().hex, company=world.company, repository=repo.id, user="member", checked=now).save()
+    assert RepositoryCheck.objects(repository=repo.id, user="member").count() == 1  # made by the assignment
     delete_user(world, "member")
     assert not UserProfile.objects(id="member").first()
     assert not UserAccess.objects(company=world.company, user="member")
@@ -1334,3 +1341,184 @@ def test_a_dangling_assignment_is_found(world):
     bll.assign(world.company, "owner", repo.id, "mine")
     Assignment.objects(repository=repo.id).update(credential="gone")
     assert find_orphans(world.company) == {"assignment.credential": [Assignment.objects(repository=repo.id).first().id]}
+
+
+# --- any host: the credentials offered do not depend on the host or the kind (#348) ----------------------------------------------
+
+ENTERPRISE = "https://ghe.example/acme/proj"
+ENTERPRISE_API = "https://ghe.example/api/v3"
+
+
+def _pem():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+
+
+def enterprise_app(world, entry_id, user, scope="user"):
+    """A GitHub App of the user (or the company) whose API is a GitHub Enterprise server: saved with host github.com, as add_app does."""
+    UserAccess(
+        id=entry_id,
+        company=world.company,
+        user=user,
+        kind="app",
+        app_id="42",
+        label=f"app {entry_id}",
+        scope=scope,
+        host="github.com",
+        path="",
+        api_url=ENTERPRISE_API,
+        secret=store.encrypt(_pem(), store.key_material()),
+        created=datetime.utcnow(),
+    ).save()
+    return entry_id
+
+
+def test_an_app_for_an_enterprise_host_is_listed_and_assigned(world):
+    enterprise_app(world, "ghe-app", "member")
+    repo = use(world, url=ENTERPRISE)
+    assert repo.host == "ghe.example"
+    assert [e.id for e in bll.credential_choices(world.company, "member", repo)] == ["ghe-app"]
+    assert [c["id"] for c in bll.view(world.company, "member", False, repo)["credentials"]] == ["ghe-app"]
+    assert bll.assign(world.company, "member", repo.id, "ghe-app").credential == "ghe-app"
+
+
+def test_no_host_or_kind_rule_limits_the_credentials_offered(world):
+    credential(world, "app-github", "member")  # an App saved for github.com
+    token = credential(world, "token-gitlab", "member", kind="token")
+    UserAccess.objects(id=token).update(host="gitlab.example", path="team/")
+    credential(world, "company-app", "admin", scope="company")
+    for url in (URL, ENTERPRISE, "https://gitlab.other.example/x/y"):
+        repo = use(world, url=url)
+        offered = {e.id for e in bll.credential_choices(world.company, "member", repo)}
+        assert offered == {"app-github", "token-gitlab", "company-app"}, url
+
+
+def test_the_authorization_rules_still_limit_the_credentials_offered_on_any_host(world):
+    enterprise_app(world, "mine", "member")
+    enterprise_app(world, "theirs", "owner")
+    enterprise_app(world, "company", "admin", scope="company")
+    repo = use(world, url=ENTERPRISE)
+    assert {e.id for e in bll.credential_choices(world.company, "member", repo)} == {"mine", "company"}
+    shared = bll.add(world.company, "admin", True, ENTERPRISE + "-shared", "dataset", shared=True)
+    assert {e.id for e in bll.credential_choices(world.company, "member", shared)} == {"company"}
+
+
+def test_an_assignment_of_a_credential_whose_owner_is_disabled_is_still_refused_on_any_host(world):
+    enterprise_app(world, "owner-app", "owner")
+    repo = use(world, url=ENTERPRISE)
+    bll.assign(world.company, "owner", repo.id, "owner-app")
+    AuthUser.objects(id="owner").update(idp_disabled=True)
+    answer = resolve(world, repo, "member")
+    assert answer.state == bll.UNREACHABLE and "disabled" in answer.message
+
+
+def test_a_token_credential_is_accepted_for_any_host_without_a_read(world, monkeypatch):
+    _patch(monkeypatch, "_check_reads", real_check_reads)  # a token is not verified at assignment, as before
+    token = credential(world, "token-gitlab", "member", kind="token")
+    UserAccess.objects(id=token).update(host="gitlab.example", path="team/")
+    for url in (URL, ENTERPRISE):
+        repo = use(world, url=url)
+        assert bll.assign(world.company, "member", repo.id, token).credential == token
+
+
+def test_an_assigned_enterprise_app_reads_a_job_through_its_own_api_address(world, monkeypatch):
+    from apiserver.bll import repository_access
+
+    http = GitHubHttp()  # answers for acme/proj on any host and records the URLs it is asked
+    made = []
+
+    def make_app(app_id, key, api_url, **kwargs):
+        made.append(api_url)
+        return GitHubApp(app_id, key, api_url, http=http, clock=lambda: 1000.0)
+
+    _patch(monkeypatch, "GitHubApp", make_app)
+    monkeypatch.setattr(repository_access, "GitHubApp", make_app)
+    enterprise_app(world, "owner-app", "owner")
+    repo = use(world, url=ENTERPRISE)
+    bll.assign(world.company, "owner", repo.id, "owner-app")
+    answer, resolution = bll.token_for_job(world.company, repo, world.root, "member")
+    assert resolution.state == bll.ASSIGNED and resolution.entry.id == "owner-app"
+    assert answer["token"] == "ghs_x" and answer["username"] == "x-access-token"
+    assert answer["url"] == ENTERPRISE
+    assert made == [ENTERPRISE_API]
+    assert http.requests and all(url.startswith(ENTERPRISE_API + "/") for _method, url in http.requests)
+
+
+# --- a credential that cannot read never fails an add, and an add leaves no half-made record (#348) -----------------------------
+
+
+def _shown(world, user, repo):
+    row = bll.view(world.company, user, False, bll.get(world.company, repo.id))
+    return row["state"], row["state_message"], [a["readable"] for a in row["assignments"] if a["mine"]]
+
+
+def test_adding_with_a_credential_that_cannot_read_succeeds_and_the_row_shows_why(world):
+    credential(world, "mine", "member")
+    world.reads = False
+    repo = bll.add(world.company, "member", False, URL + "-new", "code", credential="mine")
+    assert Repository.objects(company=world.company, id=repo.id).count() == 1
+    assignment = Assignment.objects(company=world.company, repository=repo.id, user="member").first()
+    assert assignment is not None and assignment.credential == "mine"
+    state, message, readable = _shown(world, "member", repo)
+    assert state == "no_access" and "not installed" in message and readable == [False]
+
+
+def test_what_an_add_or_an_assign_shows_is_what_a_manual_check_shows(world):
+    credential(world, "mine", "member")
+    world.reads = False
+    added = bll.add(world.company, "member", False, URL + "-a", "code", credential="mine")
+    other = use(world, user="member", url=URL + "-b")
+    bll.assign(world.company, "member", other.id, "mine")
+    for repo in (added, other):
+        before = _shown(world, "member", repo)
+        bll.check(world.company, "member", False, repo.id)
+        assert _shown(world, "member", repo) == before
+
+
+def test_a_credential_the_user_may_not_use_is_refused_before_anything_is_made(world):
+    credential(world, "theirs", "owner")
+    credential(world, "mine", "member")
+    with pytest.raises(errors.bad_request.ValidationError, match="not one you may assign"):
+        bll.add(world.company, "member", False, URL + "-x", "code", credential="theirs")
+    shared = URL + "-shared"
+    with pytest.raises(errors.bad_request.ValidationError, match="company credential"):
+        bll.add(world.company, "admin", True, shared, "dataset", shared=True, credential="mine")
+    assert Repository.objects(company=world.company).count() == 0
+    assert Assignment.objects(company=world.company).count() == 0
+
+
+def test_removing_the_credential_removes_the_result_it_left_on_the_row(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    world.reads = False
+    bll.assign(world.company, "member", repo.id, "mine")
+    assert _shown(world, "member", repo)[0] == "no_access"
+    bll.unassign(world.company, "member", repo.id)
+    state, message, readable = _shown(world, "member", repo)
+    assert state == "ok" and message == "" and readable == []  # nothing is assigned, so nothing refuses
+    assert RepositoryCheck.objects(repository=repo.id, user="member").count() == 0
+
+
+def test_switching_to_none_needed_removes_the_result_an_earlier_credential_left(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    world.reads = False
+    bll.assign(world.company, "member", repo.id, "mine")
+    assert _shown(world, "member", repo)[0] == "no_access"
+    world.private = False  # the host clones it without a credential
+    bll.assign(world.company, "member", repo.id, none_needed=True)
+    state, message, _readable = _shown(world, "member", repo)
+    assert state == "ok" and message == ""
+
+
+def test_adding_with_none_needed_for_a_repository_the_host_does_not_clone_anonymously_makes_nothing(world):
+    world.private = True
+    with pytest.raises(errors.bad_request.ValidationError, match="cannot be cloned without a credential"):
+        bll.add(world.company, "member", False, URL + "-private", "code", none_needed=True)
+    assert Repository.objects(company=world.company).count() == 0
+    assert Assignment.objects(company=world.company).count() == 0
+    world.private = False  # a repository the host clones anonymously: the add works and None needed is saved
+    added = bll.add(world.company, "member", False, URL + "-public", "code", none_needed=True)
+    assert Assignment.objects(repository=added.id, user="member", none_needed=True).count() == 1

@@ -50,19 +50,13 @@ WRITE_PERMISSIONS = {"contents": "write", "workflows": "write"}
 
 
 def _entry_problem(entry: Optional[UserAccess], repo: Repository) -> Optional[str]:
-    """Why a credential cannot be used for the repository, or None."""
+    """Why a credential cannot be used, or None. Only who it belongs to decides this; the repository's host does not: a GitHub App
+    may serve an enterprise host through its own API address, so a mismatch shows when the credential is tried."""
     if entry is None:
         return "the assigned credential no longer exists"
     if entry.scope != "company" and not membership.is_active(entry.user):
         return f"the owner of {entry.label} is disabled"
-    if repo.host == "github.com" and entry.kind != "app":
-        return f"{entry.label} is not a GitHub App: GitHub is read with one"
-    if repo.host != "github.com":
-        if entry.kind != "token":
-            return f"{entry.label} is a GitHub App, which does not read {repo.host}"
-        if entry.host != repo.host or not store.covers(entry.path or "", repo.path.lower()):
-            return f"{entry.label} is not valid for {repo.host}/{repo.path}"
-    return None
+    return None  # no rule on the host or the kind: whether the credential reads the repository is found by trying it
 
 
 def _app_of(entry: UserAccess) -> GitHubApp:
@@ -71,8 +65,8 @@ def _app_of(entry: UserAccess) -> GitHubApp:
 
 
 def _check_reads(entry: UserAccess, repo: Repository) -> None:
-    """The credential must read the repository. A GitHub App is asked for a token for it; a token for another host is taken as
-    valid for its host and path prefix (it is not verified until a job runs)."""
+    """Tries the credential on the repository. A GitHub App is asked for a token for it; a token is not verified here (it is
+    tried when a job runs), whatever its host."""
     if entry.kind != "app":
         return
     try:
@@ -89,11 +83,17 @@ def _check_reads(entry: UserAccess, repo: Repository) -> None:
 
 def credential_choices(company: str, user: str, repo: Repository) -> List[UserAccess]:
     """The credentials the user may assign to the repository: their own and the company's for a non-shared entry, the company's
-    only for a shared one. Only those that are valid for its host."""
+    only for a shared one. Whatever their kind and whatever the repository's host: the host decides when it is tried."""
+    return [entry for entry in eligible_credentials(company, user, is_shared(repo)) if _entry_problem(entry, repo) is None]
+
+
+def eligible_credentials(company: str, user: str, shared: bool) -> List[UserAccess]:
+    """The credentials the user may use for a repository that is shared or not: the company's, and for a non-shared one their own
+    too. It needs no record, so a repository that is not listed yet can be checked before it is made."""
     found = list(UserAccess.objects(company=company, scope="company").order_by("created"))
-    if not is_shared(repo):
+    if not shared:
         found = list(UserAccess.objects(company=company, user=user, scope="user").order_by("created")) + found
-    return [entry for entry in found if _entry_problem(entry, repo) is None]
+    return found
 
 
 def _fresh(repo: Repository, now: datetime) -> bool:
@@ -105,19 +105,25 @@ def _fresh(repo: Repository, now: datetime) -> bool:
     return now - repo.anonymous_checked < ttl
 
 
+def ask_host_anonymous(host: str, path: str) -> Optional[bool]:
+    """Asks the host whether the repository is cloned without a credential: True, False, or None when it could not be asked.
+    Nothing is stored, so it can be asked before a record exists."""
+    address = f"https://{host}/{path}"
+    private = is_private(address)
+    if (
+        private is None
+    ):  # a name that did not resolve, or a host that failed once: ask a second time before saying unknown
+        private = is_private(address)
+    return None if private is None else not private
+
+
 def anonymous(repo: Repository, now: Optional[datetime] = None, force: bool = False) -> Optional[bool]:
     """Whether the repository is cloned without a credential: True, False, or None when the host could not be asked. The answer
     is kept for a while (long when it is, short when not, shortest when unknown)."""
     now = now or datetime.utcnow()
     if not force and _fresh(repo, now):
         return repo.anonymous
-    address = f"https://{repo.host}/{repo.path}"
-    private = is_private(address)
-    if (
-        private is None
-    ):  # a name that did not resolve, or a host that failed once: ask a second time before saying unknown
-        private = is_private(address)
-    repo.anonymous = None if private is None else not private
+    repo.anonymous = ask_host_anonymous(repo.host, repo.path)
     repo.anonymous_checked = now
     repo.save()
     return repo.anonymous
