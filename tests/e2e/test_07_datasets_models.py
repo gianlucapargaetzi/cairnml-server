@@ -209,17 +209,15 @@ def test_dataset_keys_for_an_enterprise_address_reach_its_own_prefix_and_no_othe
     assert own.split("/")[2:] == ["@github.zhaw.ch", "e2e-owner", name], own
     bucket, store = enterprise["bucket"], _s3(enterprise)
     key = own.removeprefix(f"{bucket}/") + "/probe.txt"
+    # the keys cannot delete: the probe objects stay in the stack's dataset bucket, which is removed with the stack
     store.put_object(Bucket=bucket, Key=key, Body=b"enterprise")
-    try:
-        assert store.get_object(Bucket=bucket, Key=key)["Body"].read() == b"enterprise"
-        other = own.replace("@github.zhaw.ch", "@github.com").removeprefix(f"{bucket}/") + "/probe.txt"
-        legacy = own.replace("/@github.zhaw.ch", "").removeprefix(f"{bucket}/") + "/probe.txt"
-        for refused in (other, legacy):
-            with pytest.raises(ClientError) as denied:
-                store.put_object(Bucket=bucket, Key=refused, Body=b"no")
-            assert denied.value.response["Error"]["Code"] in ("AccessDenied", "403"), denied.value.response
-    finally:
-        store.delete_object(Bucket=bucket, Key=key)
+    assert store.get_object(Bucket=bucket, Key=key)["Body"].read() == b"enterprise"
+    other = own.replace("@github.zhaw.ch", "@github.com").removeprefix(f"{bucket}/") + "/probe.txt"
+    legacy = own.replace("/@github.zhaw.ch", "").removeprefix(f"{bucket}/") + "/probe.txt"
+    for refused in (other, legacy):
+        with pytest.raises(ClientError) as denied:
+            store.put_object(Bucket=bucket, Key=refused, Body=b"no")
+        assert denied.value.response["Error"]["Code"] in ("AccessDenied", "403"), denied.value.response
 
     # a github.com address reaches its new prefix and the old one, which datasets made before the host was in it name
     github = api.authed(
@@ -233,7 +231,6 @@ def test_dataset_keys_for_an_enterprise_address_reach_its_own_prefix_and_no_othe
     for key in (new_key, old_key):
         store.put_object(Bucket=bucket, Key=key, Body=b"github")
         assert store.get_object(Bucket=bucket, Key=key)["Body"].read() == b"github"
-        store.delete_object(Bucket=bucket, Key=key)
 
 
 def test_model_is_listed_under_its_run(client_home, model):
