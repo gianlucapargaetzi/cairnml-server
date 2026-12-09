@@ -330,13 +330,18 @@ def test_a_shared_repository_takes_company_credentials_only(world):
     assert [c["id"] for c in bll.view(world.company, "member", False, repo)["credentials"]] == ["company"]
 
 
-def test_a_credential_that_cannot_read_the_repository_is_refused(world):
+def test_a_credential_that_cannot_read_the_repository_is_saved_and_the_row_shows_why(world):
     credential(world, "mine", "member")
     repo = use(world)
     world.reads = False
-    with pytest.raises(errors.bad_request.ValidationError, match="not installed"):
-        bll.assign(world.company, "member", repo.id, "mine")
-    assert Assignment.objects(company=world.company).count() == 0
+    assert bll.assign(world.company, "member", repo.id, "mine").credential == "mine"  # not refused: the host decides when it is tried
+    row = bll.view(world.company, "member", False, repo)
+    assert row["state"] == "no_access" and "not installed on acme/proj" in row["state_message"]
+    assert [a["readable"] for a in row["assignments"] if a["mine"]] == [False]
+    world.reads = True  # a credential that reads it replaces the earlier result
+    bll.assign(world.company, "member", repo.id, "mine")
+    row = bll.view(world.company, "member", False, repo)
+    assert row["state"] == "ok" and row["state_message"] == ""
 
 
 def test_none_needed_needs_a_repository_the_host_clones_without_a_credential(world):
@@ -621,8 +626,8 @@ def test_checking_shows_the_callers_own_result(world, monkeypatch):
     assert [a["readable"] for a in owner["assignments"] if a["mine"]] == [
         False
     ]  # the closed lock is on the owner's own row
-    member = shown(world, "member", repo)  # has not checked: what a repository nobody checked shows
-    assert member["state"] == "ok" and member["state_message"] == "" and member["last_checked"] is None
+    member = shown(world, "member", repo)  # has not checked by hand: what their own assignment found when it was made
+    assert member["state"] == "ok" and member["state_message"] == ""
     assert all(a["readable"] for a in member["assignments"])
     shared = Repository.objects.get(id=repo.id)  # the record everybody shares was not written
     assert shared.state == "ok" and shared.state_message == "" and shared.last_checked is None
@@ -677,6 +682,7 @@ def test_a_legacy_shared_state_does_not_hide_the_callers_own_result(world):
     credential(world, "good", "member")
     repo = use(world)
     bll.assign(world.company, "member", repo.id, "good")
+    RepositoryCheck.objects(repository=repo.id).delete()  # a repository whose state predates the stored checks: nobody of theirs checked
     Repository.objects(id=repo.id).update(state="no_access", state_message="left by a check of somebody else")
     assert shown(world, "member", repo)["state"] == "no_access"  # nobody of theirs checked: what they see today
     bll.check(world.company, "member", False, repo.id)
@@ -1165,7 +1171,7 @@ def test_deleting_a_user_leaves_no_orphan(world):
         created=now,
     ).save()
     Device(id=uuid4().hex, user="member", company=world.company, public_key="pem", created=now).save()
-    RepositoryCheck(id=uuid4().hex, company=world.company, repository=repo.id, user="member", checked=now).save()
+    assert RepositoryCheck.objects(repository=repo.id, user="member").count() == 1  # made by the assignment
     delete_user(world, "member")
     assert not UserProfile.objects(id="member").first()
     assert not UserAccess.objects(company=world.company, user="member")
@@ -1442,3 +1448,46 @@ def test_an_assigned_enterprise_app_reads_a_job_through_its_own_api_address(worl
     assert answer["url"] == ENTERPRISE
     assert made == [ENTERPRISE_API]
     assert http.requests and all(url.startswith(ENTERPRISE_API + "/") for _method, url in http.requests)
+
+
+# --- a credential that cannot read never fails an add, and an add leaves no half-made record (#348) -----------------------------
+
+
+def _shown(world, user, repo):
+    row = bll.view(world.company, user, False, bll.get(world.company, repo.id))
+    return row["state"], row["state_message"], [a["readable"] for a in row["assignments"] if a["mine"]]
+
+
+def test_adding_with_a_credential_that_cannot_read_succeeds_and_the_row_shows_why(world):
+    credential(world, "mine", "member")
+    world.reads = False
+    repo = bll.add(world.company, "member", False, URL + "-new", "code", credential="mine")
+    assert Repository.objects(company=world.company, id=repo.id).count() == 1
+    assignment = Assignment.objects(company=world.company, repository=repo.id, user="member").first()
+    assert assignment is not None and assignment.credential == "mine"
+    state, message, readable = _shown(world, "member", repo)
+    assert state == "no_access" and "not installed" in message and readable == [False]
+
+
+def test_what_an_add_or_an_assign_shows_is_what_a_manual_check_shows(world):
+    credential(world, "mine", "member")
+    world.reads = False
+    added = bll.add(world.company, "member", False, URL + "-a", "code", credential="mine")
+    other = use(world, user="member", url=URL + "-b")
+    bll.assign(world.company, "member", other.id, "mine")
+    for repo in (added, other):
+        before = _shown(world, "member", repo)
+        bll.check(world.company, "member", False, repo.id)
+        assert _shown(world, "member", repo) == before
+
+
+def test_a_credential_the_user_may_not_use_is_refused_before_anything_is_made(world):
+    credential(world, "theirs", "owner")
+    credential(world, "mine", "member")
+    with pytest.raises(errors.bad_request.ValidationError, match="not one you may assign"):
+        bll.add(world.company, "member", False, URL + "-x", "code", credential="theirs")
+    shared = URL + "-shared"
+    with pytest.raises(errors.bad_request.ValidationError, match="company credential"):
+        bll.add(world.company, "admin", True, shared, "dataset", shared=True, credential="mine")
+    assert Repository.objects(company=world.company).count() == 0
+    assert Assignment.objects(company=world.company).count() == 0

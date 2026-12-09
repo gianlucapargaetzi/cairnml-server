@@ -112,6 +112,8 @@ Click **Create GitHub App**. Note the **App ID** shown at the top of the App's p
 
 To check the setup, commit and push a change to a repository the App is installed on, and enqueue a job from it: a job runs only from a commit that GitHub has. The Settings → Access page shows the App's state, and **Check** runs the check again. A refused job names the step that is missing: when no App is added, the message says so and points to Settings → Access; when the App is not installed on the repository, it is `the GitHub App is not installed on <owner>/<repo>`. Both messages link to this section. The other refusals are listed in [Troubleshooting](docs/operations/troubleshooting.md).
 
+**A GitHub Enterprise server.** A person can add a GitHub App with the **API address** of an enterprise server (for example `https://github.example.org/api/v3`) in **Settings → Access**, and assign it to a repository on that server from the repository's **Credentials** table or when adding it. The credential lists never filter by host or kind: any credential you may use can be assigned to any repository, and when it cannot read it, the repository's row shows the host's reason (for example that the App is not installed on it), the same way a manual check does.
+
 ### Git credentials for other hosts
 
 A job from a repository on a Git host other than GitHub (for example GitLab) is checked by asking the host, without credentials, whether it serves the repository. A public repository is accepted. A private one, or one the server cannot ask, is refused unless credentials are stored for its host or for a path prefix on it. The agent then gets those credentials when it fetches the repository.

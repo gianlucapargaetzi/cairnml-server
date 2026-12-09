@@ -84,10 +84,16 @@ def _check_reads(entry: UserAccess, repo: Repository) -> None:
 def credential_choices(company: str, user: str, repo: Repository) -> List[UserAccess]:
     """The credentials the user may assign to the repository: their own and the company's for a non-shared entry, the company's
     only for a shared one. Whatever their kind and whatever the repository's host: the host decides when it is tried."""
+    return [entry for entry in eligible_credentials(company, user, is_shared(repo)) if _entry_problem(entry, repo) is None]
+
+
+def eligible_credentials(company: str, user: str, shared: bool) -> List[UserAccess]:
+    """The credentials the user may use for a repository that is shared or not: the company's, and for a non-shared one their own
+    too. It needs no record, so a repository that is not listed yet can be checked before it is made."""
     found = list(UserAccess.objects(company=company, scope="company").order_by("created"))
-    if not is_shared(repo):
+    if not shared:
         found = list(UserAccess.objects(company=company, user=user, scope="user").order_by("created")) + found
-    return [entry for entry in found if _entry_problem(entry, repo) is None]
+    return found
 
 
 def _fresh(repo: Repository, now: datetime) -> bool:
