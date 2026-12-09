@@ -1423,14 +1423,10 @@ def test_a_token_credential_is_accepted_for_any_host_without_a_read(world, monke
         assert bll.assign(world.company, "member", repo.id, token).credential == token
 
 
-class RecordingHttp(GitHubHttp):
-    """GitHubHttp for the repository acme/proj, answering for any host and recording the URLs it is asked."""
-
-
 def test_an_assigned_enterprise_app_reads_a_job_through_its_own_api_address(world, monkeypatch):
     from apiserver.bll import repository_access
 
-    http = RecordingHttp()
+    http = GitHubHttp()  # answers for acme/proj on any host and records the URLs it is asked
     made = []
 
     def make_app(app_id, key, api_url, **kwargs):
@@ -1515,3 +1511,14 @@ def test_switching_to_none_needed_removes_the_result_an_earlier_credential_left(
     bll.assign(world.company, "member", repo.id, none_needed=True)
     state, message, _readable = _shown(world, "member", repo)
     assert state == "ok" and message == ""
+
+
+def test_adding_with_none_needed_for_a_repository_the_host_does_not_clone_anonymously_makes_nothing(world):
+    world.private = True
+    with pytest.raises(errors.bad_request.ValidationError, match="cannot be cloned without a credential"):
+        bll.add(world.company, "member", False, URL + "-private", "code", none_needed=True)
+    assert Repository.objects(company=world.company).count() == 0
+    assert Assignment.objects(company=world.company).count() == 0
+    world.private = False  # a repository the host clones anonymously: the add works and None needed is saved
+    added = bll.add(world.company, "member", False, URL + "-public", "code", none_needed=True)
+    assert Assignment.objects(repository=added.id, user="member", none_needed=True).count() == 1

@@ -54,6 +54,7 @@ from apiserver.bll.repository_access import (  # noqa: F401  (moved; re-exported
     _fresh,
     _token_of,
     anonymous,
+    ask_host_anonymous,
     credential_choices,
     eligible_credentials,
     resolve,
@@ -131,11 +132,17 @@ def add(
     if shared and not is_admin:
         raise errors.forbidden.NoWritePermission("only the admin adds a shared repository")
     parsed = parse(address)
-    if credential:
+    if credential or none_needed:  # refused before anything is made: an add leaves no record behind for these refusals
         existing = Repository.objects(company=company, key=parsed.key).first()
-        _refuse_unusable_credential(
-            company, user, credential, shared or (existing is not None and is_shared(existing))
-        )  # before anything is made: an add never leaves a record behind for a refused credential
+        will_be_shared = shared or (existing is not None and is_shared(existing))
+        if credential and not _eligible(company, user, credential, will_be_shared):
+            raise _unusable_credential(will_be_shared)
+        if none_needed:
+            _require_anonymous(
+                parsed.host,
+                parsed.path,
+                anonymous(existing, force=True) if existing is not None else ask_host_anonymous(parsed.host, parsed.path),
+            )
     root = None
     if project_id:
         root = membership.root_project(company, project_id)
@@ -351,13 +358,14 @@ def prune_assignments(company: str, repository_id: Optional[str] = None, user: O
     return dropped
 
 
-def _refuse_unusable_credential(company: str, user: str, credential: str, shared: bool) -> None:
-    """Refuses a credential the user may not use for a repository at all (it is not theirs or the company's, or the repository is
-    shared and it is not the company's). A credential that is theirs but cannot read the repository is not refused here: that is
-    found by trying it, and shown on the row."""
-    if any(e.id == credential for e in eligible_credentials(company, user, shared)):
-        return
-    raise errors.bad_request.ValidationError(
+def _eligible(company: str, user: str, credential: str, shared: bool) -> bool:
+    """Whether the credential is one the user may use for a repository that is shared or not: the company's, and for a
+    non-shared one their own. A credential that is theirs but cannot read the repository is eligible: that is found by trying it."""
+    return any(e.id == credential for e in eligible_credentials(company, user, shared))
+
+
+def _unusable_credential(shared: bool) -> Exception:
+    return errors.bad_request.ValidationError(
         "that credential is not one you may assign here: "
         + (
             "a shared repository is read with a company credential"
@@ -365,6 +373,18 @@ def _refuse_unusable_credential(company: str, user: str, credential: str, shared
             else "choose one of your own credentials or the company's"
         )
     )
+
+
+def _require_anonymous(host: str, path: str, answer: Optional[bool]) -> None:
+    """Refuses "None needed" unless the host said the repository is cloned without a credential."""
+    if answer is None:
+        raise errors.bad_request.ValidationError(
+            f"{host} could not be asked whether {path} can be cloned without a credential: try again in a moment"
+        )
+    if answer is not True:
+        raise errors.bad_request.ValidationError(
+            f"{host}/{path} cannot be cloned without a credential, so None needed does not apply"
+        )
 
 
 def _read_result(entry: UserAccess, repo: Repository) -> tuple:
@@ -409,20 +429,14 @@ def assign(
         unassign(company, user, repo.id, is_admin)
         return None
     entry = None
+    result = None
     if credential:
         entry = next((e for e in credential_choices(company, user, repo) if e.id == credential), None)
         if entry is None:
-            _refuse_unusable_credential(company, user, credential, is_shared(repo))
+            raise _unusable_credential(is_shared(repo))
+        result = _read_result(entry, repo)  # before anything is saved: a failure to try it at all saves nothing
     else:
-        answer = anonymous(repo, force=True)
-        if answer is None:
-            raise errors.bad_request.ValidationError(
-                f"{repo.host} could not be asked whether {repo.path} can be cloned without a credential: try again in a moment"
-            )
-        if answer is not True:
-            raise errors.bad_request.ValidationError(
-                f"{repo.host}/{repo.path} cannot be cloned without a credential, so None needed does not apply"
-            )
+        _require_anonymous(repo.host, repo.path, anonymous(repo, force=True))
     mine = Assignment.objects(repository=repo.id, user=user).first()
     if mine is None:
         mine = Assignment(
@@ -430,8 +444,8 @@ def assign(
         )
     mine.credential, mine.none_needed = (credential or None), bool(none_needed)
     mine.save()
-    if entry is not None:  # the result of trying it is what the row shows, as after a manual check; it never refuses
-        _store_check(company, user, repo, *_read_result(entry, repo))
+    if result is not None:  # the result of trying it is what the row shows, as after a manual check; it never refuses
+        _store_check(company, user, repo, *result)
     else:  # "None needed" was just confirmed with the host: an earlier credential's result no longer applies
         RepositoryCheck.objects(repository=repo.id, user=user).delete()
     return mine

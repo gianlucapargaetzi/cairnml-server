@@ -65,8 +65,8 @@ def _app_of(entry: UserAccess) -> GitHubApp:
 
 
 def _check_reads(entry: UserAccess, repo: Repository) -> None:
-    """The credential must read the repository. A GitHub App is asked for a token for it; a token for another host is taken as
-    valid for its host and path prefix (it is not verified until a job runs)."""
+    """Tries the credential on the repository. A GitHub App is asked for a token for it; a token is not verified here (it is
+    tried when a job runs), whatever its host."""
     if entry.kind != "app":
         return
     try:
@@ -105,19 +105,25 @@ def _fresh(repo: Repository, now: datetime) -> bool:
     return now - repo.anonymous_checked < ttl
 
 
+def ask_host_anonymous(host: str, path: str) -> Optional[bool]:
+    """Asks the host whether the repository is cloned without a credential: True, False, or None when it could not be asked.
+    Nothing is stored, so it can be asked before a record exists."""
+    address = f"https://{host}/{path}"
+    private = is_private(address)
+    if (
+        private is None
+    ):  # a name that did not resolve, or a host that failed once: ask a second time before saying unknown
+        private = is_private(address)
+    return None if private is None else not private
+
+
 def anonymous(repo: Repository, now: Optional[datetime] = None, force: bool = False) -> Optional[bool]:
     """Whether the repository is cloned without a credential: True, False, or None when the host could not be asked. The answer
     is kept for a while (long when it is, short when not, shortest when unknown)."""
     now = now or datetime.utcnow()
     if not force and _fresh(repo, now):
         return repo.anonymous
-    address = f"https://{repo.host}/{repo.path}"
-    private = is_private(address)
-    if (
-        private is None
-    ):  # a name that did not resolve, or a host that failed once: ask a second time before saying unknown
-        private = is_private(address)
-    repo.anonymous = None if private is None else not private
+    repo.anonymous = ask_host_anonymous(repo.host, repo.path)
     repo.anonymous_checked = now
     repo.save()
     return repo.anonymous
