@@ -1491,3 +1491,27 @@ def test_a_credential_the_user_may_not_use_is_refused_before_anything_is_made(wo
         bll.add(world.company, "admin", True, shared, "dataset", shared=True, credential="mine")
     assert Repository.objects(company=world.company).count() == 0
     assert Assignment.objects(company=world.company).count() == 0
+
+
+def test_removing_the_credential_removes_the_result_it_left_on_the_row(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    world.reads = False
+    bll.assign(world.company, "member", repo.id, "mine")
+    assert _shown(world, "member", repo)[0] == "no_access"
+    bll.unassign(world.company, "member", repo.id)
+    state, message, readable = _shown(world, "member", repo)
+    assert state == "ok" and message == "" and readable == []  # nothing is assigned, so nothing refuses
+    assert RepositoryCheck.objects(repository=repo.id, user="member").count() == 0
+
+
+def test_switching_to_none_needed_removes_the_result_an_earlier_credential_left(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    world.reads = False
+    bll.assign(world.company, "member", repo.id, "mine")
+    assert _shown(world, "member", repo)[0] == "no_access"
+    world.private = False  # the host clones it without a credential
+    bll.assign(world.company, "member", repo.id, none_needed=True)
+    state, message, _readable = _shown(world, "member", repo)
+    assert state == "ok" and message == ""

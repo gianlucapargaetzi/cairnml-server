@@ -432,6 +432,8 @@ def assign(
     mine.save()
     if entry is not None:  # the result of trying it is what the row shows, as after a manual check; it never refuses
         _store_check(company, user, repo, *_read_result(entry, repo))
+    else:  # "None needed" was just confirmed with the host: an earlier credential's result no longer applies
+        RepositoryCheck.objects(repository=repo.id, user=user).delete()
     return mine
 
 
@@ -440,6 +442,7 @@ def unassign(company: str, user: str, repository_id: str, is_admin: bool = False
     access.refuse_inactive(user)
     repo = require_visible(company, user, is_admin, repository_id)
     Assignment.objects(repository=repo.id, user=user).delete()
+    RepositoryCheck.objects(repository=repo.id, user=user).delete()  # what the removed credential found is void with it
 
 
 def check(company: str, user: str, is_admin: bool, repository_id: str) -> Repository:
