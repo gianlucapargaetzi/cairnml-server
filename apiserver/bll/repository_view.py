@@ -43,7 +43,8 @@ def _as_checked(resolution: Resolution, repo: Repository, user: str) -> Resoluti
     row is not readable and says why, like the credential row below it. A check is stored when the credential is
     assigned and when the user checks; the resolution itself does not try the credential on the host (reach=False).
     A repository the host reads without a credential stays readable, and a registry keeps the record everybody sees."""
-    if resolution.state != ASSIGNED or resolution.via_user != user or repo.anonymous is True or "registry" in repo.roles:
+    own_credential = resolution.state == ASSIGNED and resolution.via_user == user
+    if not own_credential or repo.anonymous is True or "registry" in repo.roles:
         return resolution
     mine = RepositoryCheck.objects(repository=repo.id, user=user).first()
     if mine is None or mine.state != "no_access":
