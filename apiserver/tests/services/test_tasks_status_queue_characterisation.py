@@ -546,7 +546,7 @@ def test_enqueue_with_refused_repository_marks_failed_without_error(company, mon
     queue = make_queue(company)
     make_task(company, "root1", "owner1")
 
-    def refuse(task):
+    def refuse(task, *a):
         raise AccessRefused("no access")
 
     monkeypatch.setattr(github_check, "check_submission", refuse)
@@ -557,6 +557,16 @@ def test_enqueue_with_refused_repository_marks_failed_without_error(company, mon
     assert task.status == TaskStatus.failed
     assert task.status_reason == "access refused"
     assert queue_entries(queue.id) == []
+
+
+def test_enqueue_checks_the_repository_for_the_user_who_enqueues(company, monkeypatch):
+    make_root(company)
+    queue = make_queue(company)
+    make_task(company, "root1", "owner1")
+    seen = []
+    monkeypatch.setattr(github_check, "check_submission", lambda task, by=None: seen.append((task.user, by)))
+    svc.enqueue(FakeCall(identity(company, "owner1")), company, EnqueueRequest(task="task1", queue=queue.id))
+    assert seen == [("owner1", "owner1")]
 
 
 def test_enqueue_with_an_app_not_installed_on_the_repository_marks_failed_with_the_reason(company, monkeypatch):

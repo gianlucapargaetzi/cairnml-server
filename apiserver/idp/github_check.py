@@ -17,16 +17,17 @@ from apiserver.idp.github import GitHubApp, GitHubError, RepoNotAccessible
 GITHUB_APP_DOCS = "https://github.com/gianlucapargaetzi/cairnml-server/blob/main/README.md#github-app"
 
 
-def check_submission(task) -> None:
+def check_submission(task, enqueued_by: Optional[str] = None) -> None:
     """Raise when the task's repository cannot be read, or its commit does not exist.
 
     The repository is recorded for the task's project (bll/repositories.record_use) and read as bll/repositories.resolve
-    says for the user who queued the task: the project owner's assignment, else the user's own, else without a
-    credential when the repository is public. An unreachable repository refuses the job at once (it is listed Failed
-    with the reason). A host that could not be asked never refuses it. An App that is not installed on the repository is
-    an access refusal too: the job is listed Failed with the reason, as when no credential is assigned. The commit is
-    looked up only when a GitHub App reads the repository: asking GitHub for it without one would spend the anonymous
-    rate limit.
+    says for the user who queues the task (``enqueued_by``, else the task's user), the user the job's token is later
+    made for: the project owner's assignment, else that user's own, else without a credential when the repository is
+    public. The task's user is not consulted when somebody else queues it. An unreachable repository refuses the job at
+    once (it is listed Failed with the reason). A host that could not be asked never refuses it. An App that is not
+    installed on the repository is an access refusal too: the job is listed Failed with the reason, as when no
+    credential is assigned. The commit is looked up only when a GitHub App reads the repository: asking GitHub for it
+    without one would spend the anonymous rate limit.
     """
     repository = task.script.repository
     if not repository:
@@ -36,7 +37,7 @@ def check_submission(task) -> None:
     if repo is None:
         return
     root = membership.root_project(task.company, project) if project else None
-    resolution = repositories.resolve(repo, root, task.user)
+    resolution = repositories.resolve(repo, root, enqueued_by or task.user)
     if resolution.state == repositories.UNREACHABLE:
         hint = f" Steps: {GITHUB_APP_DOCS}" if repo.host == "github.com" else ""
         raise AccessRefused(f"{repo.host}/{repo.path}: {resolution.message}{hint}")
