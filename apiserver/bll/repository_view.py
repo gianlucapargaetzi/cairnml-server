@@ -41,8 +41,9 @@ def _result_for(repo: Repository, user: str) -> Tuple[str, str, Optional[datetim
 def _as_checked(resolution: Resolution, repo: Repository, user: str) -> Resolution:
     """The resolution, unless the user's own assigned credential was checked and could not read the repository: then the
     row is not readable and says why, like the credential row below it. A check is stored when the credential is
-    assigned and when the user checks; the resolution itself never asks the host (it is made with reach=False)."""
-    if resolution.state != ASSIGNED or resolution.via_user != user:
+    assigned and when the user checks; the resolution itself does not try the credential on the host (reach=False).
+    A repository the host reads without a credential stays readable, and a registry keeps the record everybody sees."""
+    if resolution.state != ASSIGNED or resolution.via_user != user or repo.anonymous is True or "registry" in repo.roles:
         return resolution
     mine = RepositoryCheck.objects(repository=repo.id, user=user).first()
     if mine is None or mine.state != "no_access":
