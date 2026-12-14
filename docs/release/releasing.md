@@ -115,7 +115,7 @@ pull request. The convention that lets both be tested together is the branch nam
     request's list complete, but a brand-new pull request after such a drop can miss the changes of the dropped commit
     in its list (the generated diff itself is always complete).
   - The **agent** (`cairnml_agent`, in the SDK checkout) has no generated code. The workflow runs `check-callers --target
-    agent --root sdk/cairnml/cairnml_agent --base sdk/cairnml` against the new schema. Findings fail the sync run, and
+    agent --root sdk/cairnml_agent --base sdk/cairnml` against the new schema. Findings fail the sync run, and
     the step log lists them; no issue is opened. A failure of the checker itself fails the run.
   - It uses the release GitHub App, installed on `cairnml`, `cairnml-server` and `cairnml-web` with
     write access to contents, pull requests and issues. A run can be started by hand (`workflow_dispatch`); its

@@ -287,7 +287,7 @@ jobs:
           source "$RUNNER_TEMP/sync-consumer.sh"
           # exit 1 with path:line: lines is a finding; every other non-zero exit is a failure of the checker itself
           rc=0
-          out=$(python -m apiserver.client_generator check-callers --target agent --root sdk/cairnml/cairnml_agent --base sdk/cairnml) || rc=$?
+          out=$(python -m apiserver.client_generator check-callers --target agent --root sdk/cairnml_agent --base sdk/cairnml) || rc=$?
           if [ "$rc" -eq 0 ]; then
             echo "The callers of the agent agree with the schema"
             note "sdk (cairnml_agent): callers agree"
