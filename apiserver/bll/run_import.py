@@ -226,11 +226,12 @@ def _may_write(identity: Identity, project_id: str) -> bool:
     return True
 
 
-def _only_one(projects: List[Project]) -> Optional[Project]:
+def _unique_or_none(projects: List[Project]) -> Optional[Project]:
+    """The one project of the list, None for an empty list; several are ambiguous and the message names their ids."""
     if len(projects) > 1:
         ids = ", ".join(sorted(p.id for p in projects))
         raise errors.bad_request.ValidationError(
-            f"more than one project of yours has this name: use the project id ({ids})",
+            f"more than one project you may write to has this name: use one of the project ids ({ids})",
             project=projects[0].name,
         )
     return projects[0] if projects else None
@@ -239,21 +240,21 @@ def _only_one(projects: List[Project]) -> Optional[Project]:
 def _project_for(company: str, identity: Identity, value: str) -> Project:
     """The project a manifest names: by id, else by name among the projects the importer may write to, their own first.
 
-    The write check that follows decides what an id or a lone name may do, so a project of somebody else is refused
-    with the same message as before.
+    A project the importer cannot see is never found, whether it is named by id or by name, so the answer does not tell
+    whether somebody else's private project exists. One the importer can see but not write to is returned when it is
+    the only one, and the write check that follows refuses it.
     """
     by_id = Project.objects(company=company, id=value).only("id", "name", "user").first()
-    if by_id:
+    if by_id and ProjectAccessBLL.get_role(identity, by_id.id) is not None:
         return by_id
     candidates = list(Project.objects(company=company, name=value).only("id", "name", "user"))
-    if not candidates:
-        raise errors.bad_request.InvalidId("project not found: no project with this name", project=value)
     writable = [p for p in candidates if _may_write(identity, p.id)]
-    found = _only_one([p for p in writable if p.user == identity.user]) or _only_one(writable)
+    found = _unique_or_none([p for p in writable if p.user == identity.user]) or _unique_or_none(writable)
     if found:
         return found
-    if len(candidates) == 1:
-        return candidates[0]  # the write check after this lookup refuses it, as it always did
+    visible = [p for p in candidates if ProjectAccessBLL.get_role(identity, p.id) is not None]
+    if len(visible) == 1:
+        return visible[0]
     raise errors.bad_request.InvalidId(
         "project not found: no project with this name that you may write to", project=value
     )

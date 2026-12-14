@@ -265,16 +265,15 @@ def test_a_name_two_users_share_imports_into_the_users_own_project(world):
 
 
 def test_a_project_id_in_the_manifest_is_accepted(world):
-    _project("proj-other", "other-user")
     data = run_zip(**{f"{RUN}/cairnml-import.yaml": "project: proj-import\ntask: by id\n"})
     result = run_import.run_import(COMPANY, identity(), stage(world.store, data))
     assert Task.objects(id=result["id"]).get().project == "proj-import"
 
 
-def test_an_id_of_a_project_the_user_cannot_write_to_is_refused(world):
+def test_an_id_of_a_project_the_user_cannot_see_is_not_found(world):
     _project("proj-other", "other-user")
     data = run_zip(**{f"{RUN}/cairnml-import.yaml": "project: proj-other\ntask: not mine\n"})
-    with pytest.raises(errors.bad_request.InvalidProjectId):
+    with pytest.raises(errors.bad_request.InvalidId):
         run_import.run_import(COMPANY, identity(), stage(world.store, data))
     assert Task.objects(company=COMPANY).count() == 0
 
@@ -291,7 +290,23 @@ def test_a_name_that_two_own_projects_share_names_their_ids(world):
 def test_another_users_only_project_of_that_name_is_still_refused(world):
     Project.objects(id="proj-import").delete()
     _project("proj-other", "other-user")
-    with pytest.raises(errors.bad_request.InvalidProjectId):
+    with pytest.raises(errors.bad_request.InvalidId):
+        run_import.run_import(COMPANY, identity(), stage(world.store, run_zip()))
+    assert Task.objects(company=COMPANY).count() == 0
+
+
+def test_a_project_the_user_can_read_but_not_write_is_refused_by_the_write_check(world):
+    Project.objects(id="proj-import").delete()
+    Project(
+        id="proj-public",
+        company=COMPANY,
+        user="other-user",
+        name="examples",
+        basename="examples",
+        created=datetime.utcnow(),
+        visibility=ProjectVisibility.public,
+    ).save()
+    with pytest.raises(errors.forbidden.NoWritePermission):
         run_import.run_import(COMPANY, identity(), stage(world.store, run_zip()))
     assert Task.objects(company=COMPANY).count() == 0
 
