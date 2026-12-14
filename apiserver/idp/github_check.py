@@ -23,11 +23,11 @@ def check_submission(task, enqueued_by: Optional[str] = None) -> None:
     The repository is recorded for the task's project (bll/repositories.record_use) and read as bll/repositories.resolve
     says for the user who queues the task (``enqueued_by``, else the task's user), the user the job's token is later
     made for: the project owner's assignment, else that user's own, else without a credential when the repository is
-    public. The task's user is not consulted when somebody else queues it. An unreachable repository refuses the job at once (it is listed Failed
-    with the reason). A host that could not be asked never refuses it. An App that is not installed on the repository is
-    an access refusal too: the job is listed Failed with the reason, as when no credential is assigned. The commit is
-    looked up only when a GitHub App reads the repository: asking GitHub for it without one would spend the anonymous
-    rate limit.
+    public. The task's user is not consulted when somebody else queues it. An unreachable repository refuses the job at
+    once (it is listed Failed with the reason). A host that could not be asked never refuses it. An App that is not
+    installed on the repository is an access refusal too: the job is listed Failed with the reason, as when no
+    credential is assigned. The commit is looked up only when a GitHub App reads the repository: asking GitHub for it
+    without one would spend the anonymous rate limit.
     """
     repository = task.script.repository
     if not repository:
