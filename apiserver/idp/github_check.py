@@ -1,7 +1,8 @@
-"""The check made when a job is submitted. A private repository needs a credential assigned to it, whatever the host; a public
-repository needs none. A job whose repository cannot be read is refused at once with a clear message, instead of failing later
-in the agent when it tries to clone. When the repository is read with a GitHub App, on any host, the commit must be recorded and
-must exist: the App is asked with its own API address. On github.com a recorded commit is required for every job."""
+"""The check made when a job is submitted. A private repository needs a credential assigned to it, whatever the host; a
+public repository needs none. A job whose repository cannot be read is refused at once (it is listed Failed with the
+reason), instead of failing later in the agent when it tries to clone. When the repository is read with a GitHub App, on
+any host, the commit must be recorded and must exist: the App is asked with its own API address. On github.com a
+recorded commit is required for every job."""
 
 from typing import Optional
 
@@ -20,10 +21,12 @@ def check_submission(task) -> None:
     """Raise when the task's repository cannot be read, or its commit does not exist.
 
     The repository is recorded for the task's project (bll/repositories.record_use) and read as bll/repositories.resolve
-    says for the user who queued the task: the project owner's assignment, else the user's own, else without a credential
-    when the repository is public. An unreachable repository refuses the job at once (it is listed Failed with the reason). A host
-    that could not be asked never refuses it. The commit is looked up only when a GitHub App reads the repository: asking
-    GitHub for it without one would spend the anonymous rate limit.
+    says for the user who queued the task: the project owner's assignment, else the user's own, else without a
+    credential when the repository is public. An unreachable repository refuses the job at once (it is listed Failed
+    with the reason). A host that could not be asked never refuses it. An App that is not installed on the repository is
+    an access refusal too: the job is listed Failed with the reason, as when no credential is assigned. The commit is
+    looked up only when a GitHub App reads the repository: asking GitHub for it without one would spend the anonymous
+    rate limit.
     """
     repository = task.script.repository
     if not repository:
@@ -48,8 +51,9 @@ def check_submission(task) -> None:
     try:
         found = repositories._app_of(resolution.entry).commit_exists(repo.path, commit)
     except RepoNotAccessible:
-        raise errors.bad_request.ValidationError(
-            f"the GitHub App {resolution.entry.label} is not installed on {repo.path}"
+        hint = f" Steps: {GITHUB_APP_DOCS}" if repo.host == "github.com" else ""
+        raise AccessRefused(
+            f"{repo.host}/{repo.path}: the GitHub App {resolution.entry.label} is not installed on {repo.path}.{hint}"
         ) from None
     except GitHubError:
         raise errors.bad_request.ValidationError("GitHub could not be reached to check the job") from None
