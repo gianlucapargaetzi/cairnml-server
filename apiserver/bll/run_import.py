@@ -1,8 +1,9 @@
 """Import of a run that was not produced by CairnML, from a standard ZIP.
 
 The ZIP is uploaded to the object store as a staging upload (see datachunks.prepare_upload with staging) and then
-imported. The import creates one new task in the project named by the manifest, with the run's parameters, its scalars
-and its files attached. It never overwrites an existing task: a second import of the same ZIP creates a second task.
+imported. The import creates one new task in the project named by the manifest (by id, or by name among the projects
+the importer may write to, their own first), with the run's parameters, its scalars and its files attached. It never
+overwrites an existing task: a second import of the same ZIP creates a second task.
 
 The ZIP has one top-level folder, the run, with the files below (all but the manifest are optional):
 
@@ -26,7 +27,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import yaml
@@ -216,13 +217,46 @@ def _copy_and_hash(zf: zipfile.ZipFile, member: str) -> Tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def _project_for(company: str, name: str) -> Project:
-    projects = list(Project.objects(company=company, name=name).only("id"))
-    if not projects:
-        raise errors.bad_request.InvalidId("project not found: no project with this name", project=name)
+def _may_write(identity: Identity, project_id: str) -> bool:
+    """Whether the import's own write check would let this identity into the project."""
+    try:
+        ProjectAccessBLL.assert_can(identity, project_id, "write", object_owner=identity.user)
+    except (errors.forbidden.NoWritePermission, errors.bad_request.InvalidProjectId):
+        return False
+    return True
+
+
+def _only_one(projects: List[Project]) -> Optional[Project]:
     if len(projects) > 1:
-        raise errors.bad_request.ValidationError("more than one project has this name", project=name)
-    return projects[0]
+        ids = ", ".join(sorted(p.id for p in projects))
+        raise errors.bad_request.ValidationError(
+            f"more than one project of yours has this name: use the project id ({ids})",
+            project=projects[0].name,
+        )
+    return projects[0] if projects else None
+
+
+def _project_for(company: str, identity: Identity, value: str) -> Project:
+    """The project a manifest names: by id, else by name among the projects the importer may write to, their own first.
+
+    The write check that follows decides what an id or a lone name may do, so a project of somebody else is refused
+    with the same message as before.
+    """
+    by_id = Project.objects(company=company, id=value).only("id", "name", "user").first()
+    if by_id:
+        return by_id
+    candidates = list(Project.objects(company=company, name=value).only("id", "name", "user"))
+    if not candidates:
+        raise errors.bad_request.InvalidId("project not found: no project with this name", project=value)
+    writable = [p for p in candidates if _may_write(identity, p.id)]
+    found = _only_one([p for p in writable if p.user == identity.user]) or _only_one(writable)
+    if found:
+        return found
+    if len(candidates) == 1:
+        return candidates[0]  # the write check after this lookup refuses it, as it always did
+    raise errors.bad_request.InvalidId(
+        "project not found: no project with this name that you may write to", project=value
+    )
 
 
 def _staged_for(company: str, user: str, chunk_id: str) -> Datachunk:
@@ -259,7 +293,7 @@ def run_import(company: str, identity: Identity, chunk_id: str) -> dict:
                 raise errors.bad_request.ValidationError("the ZIP has no manifest", field=MANIFEST_NAME)
             manifest = parse_manifest(archive.read(manifest_member).decode("utf-8", errors="replace"))
 
-            project = _project_for(company, manifest.project)
+            project = _project_for(company, identity, manifest.project)
             ProjectAccessBLL.assert_can(identity, project.id, "write", object_owner=identity.user)
 
             hyperparams = {}
