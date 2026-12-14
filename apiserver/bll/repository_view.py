@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 
 from apiserver.bll.repository_records import (
+    ASSIGNED,
     UNKNOWN,
     UNREACHABLE,
     _names,
@@ -35,6 +36,18 @@ def _result_for(repo: Repository, user: str) -> Tuple[str, str, Optional[datetim
     if mine is None or ("registry" in repo.roles and repo.state == "no_access"):
         return repo.state, repo.state_message or "", repo.last_checked
     return mine.state, mine.message or "", mine.checked
+
+
+def _as_checked(resolution: Resolution, repo: Repository, user: str) -> Resolution:
+    """The resolution, unless the user's own assigned credential was checked and could not read the repository: then the
+    row is not readable and says why, like the credential row below it. A check is stored when the credential is
+    assigned and when the user checks; the resolution itself never asks the host (it is made with reach=False)."""
+    if resolution.state != ASSIGNED or resolution.via_user != user:
+        return resolution
+    mine = RepositoryCheck.objects(repository=repo.id, user=user).first()
+    if mine is None or mine.state != "no_access":
+        return resolution
+    return Resolution(UNREACHABLE, None, mine.message or "The assigned credential cannot read it", None, False, user)
 
 
 def _readable(resolution: Resolution) -> Optional[bool]:
@@ -233,7 +246,7 @@ def view(company: str, user: str, is_admin: bool, repo: Repository, entries: boo
     level = level_of(company, user, is_admin, repo)
     shared = is_shared(repo)
     mine_roots = membership.my_root_ids(company, user)
-    resolution = resolve(repo, None, user, reach=False)
+    resolution = _as_checked(resolve(repo, None, user, reach=False), repo, user)
     owner_name = "Company" if shared else _names([repo.owner]).get(repo.owner, repo.owner)
     state, state_message, last_checked = _result_for(repo, user)
     row = {
