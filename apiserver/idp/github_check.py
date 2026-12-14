@@ -20,10 +20,12 @@ def check_submission(task) -> None:
     """Raise when the task's repository cannot be read, or its commit does not exist.
 
     The repository is recorded for the task's project (bll/repositories.record_use) and read as bll/repositories.resolve
-    says for the user who queued the task: the project owner's assignment, else the user's own, else without a credential
-    when the repository is public. An unreachable repository refuses the job at once (it is listed Failed with the reason). A host
-    that could not be asked never refuses it. The commit is looked up only when a GitHub App reads the repository: asking
-    GitHub for it without one would spend the anonymous rate limit.
+    says for the user who queued the task: the project owner's assignment, else the user's own, else without a
+    credential when the repository is public. An unreachable repository refuses the job at once (it is listed Failed
+    with the reason). A host that could not be asked never refuses it. An App that is not installed on the repository is
+    an access refusal too: the job is listed Failed with the reason, as when no credential is assigned. The commit is
+    looked up only when a GitHub App reads the repository: asking GitHub for it without one would spend the anonymous
+    rate limit.
     """
     repository = task.script.repository
     if not repository:
@@ -48,8 +50,9 @@ def check_submission(task) -> None:
     try:
         found = repositories._app_of(resolution.entry).commit_exists(repo.path, commit)
     except RepoNotAccessible:
-        raise errors.bad_request.ValidationError(
-            f"the GitHub App {resolution.entry.label} is not installed on {repo.path}"
+        hint = f" Steps: {GITHUB_APP_DOCS}" if repo.host == "github.com" else ""
+        raise AccessRefused(
+            f"{repo.host}/{repo.path}: the GitHub App {resolution.entry.label} is not installed on {repo.path}.{hint}"
         ) from None
     except GitHubError:
         raise errors.bad_request.ValidationError("GitHub could not be reached to check the job") from None
