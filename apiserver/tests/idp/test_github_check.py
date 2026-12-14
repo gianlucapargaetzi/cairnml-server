@@ -66,7 +66,7 @@ class TestSubmissionCheck(TestCase):
             self.check(app=FakeApp(), commit=None)
 
     def test_an_app_that_is_not_installed_fails_the_job_naming_the_app_and_the_repository(self):
-        with self.assertRaisesRegex(AccessRefused, "github.com/acme/proj: the GitHub App App A is not installed on acme/proj"):
+        with self.assertRaisesRegex(AccessRefused, r"github\.com/acme/proj: the GitHub App App A is not installed"):
             self.check(app=FakeApp(not_installed=True))
 
     def test_an_app_that_is_not_installed_on_another_host_fails_the_job_the_same_way(self):

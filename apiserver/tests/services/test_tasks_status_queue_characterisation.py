@@ -559,6 +559,39 @@ def test_enqueue_with_refused_repository_marks_failed_without_error(company, mon
     assert queue_entries(queue.id) == []
 
 
+def test_enqueue_with_an_app_not_installed_on_the_repository_marks_failed_with_the_reason(company, monkeypatch):
+    from apiserver.bll import membership, repositories
+    from apiserver.idp.github import RepoNotAccessible
+
+    make_root(company)
+    queue = make_queue(company)
+    make_task(company, "root1", "owner1")
+    Task.objects(id="task1").update(
+        set__script__repository="https://github.com/acme/proj.git", set__script__version_num="abc"
+    )
+
+    class NotInstalled:
+        def commit_exists(self, repo, sha):
+            raise RepoNotAccessible("404")
+
+    entry = SimpleNamespace(kind="app", label="App A")
+    monkeypatch.setattr(
+        repositories, "record_use_quietly", lambda *a, **k: SimpleNamespace(host="github.com", path="acme/proj")
+    )
+    monkeypatch.setattr(
+        repositories, "resolve", lambda *a, **k: repositories.Resolution(repositories.ASSIGNED, entry, "")
+    )
+    monkeypatch.setattr(repositories, "_app_of", lambda entry: NotInstalled())
+    monkeypatch.setattr(membership, "root_project", lambda *a, **k: "root1")
+    call = FakeCall(identity(company, "owner1"))
+    svc.enqueue(call, company, EnqueueRequest(task="task1", queue=queue.id))
+    task = db_task("task1")
+    assert task.status == TaskStatus.failed
+    assert task.status_reason == "access refused"
+    assert "the GitHub App App A is not installed on acme/proj" in task.status_message
+    assert queue_entries(queue.id) == []
+
+
 @pytest.mark.needs_redis
 def test_enqueue_happy_path_sets_queue_and_status(company):
     make_root(company)
