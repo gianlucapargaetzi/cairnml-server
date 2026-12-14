@@ -263,7 +263,7 @@ def enqueue_task(
         from apiserver.idp.access_refused import AccessRefused
 
         try:
-            check_submission(task)
+            check_submission(task, identity.user)
         except AccessRefused as exc:
             # no access reaches the repository: the task is listed as Failed, with the reason, not refused
             ChangeStatusRequest(

@@ -1670,3 +1670,55 @@ def test_adding_with_none_needed_for_a_repository_the_host_does_not_clone_anonym
     world.private = False  # a repository the host clones anonymously: the add works and None needed is saved
     added = bll.add(world.company, "member", False, URL + "-public", "code", none_needed=True)
     assert Assignment.objects(repository=added.id, user="member", none_needed=True).count() == 1
+
+
+# --- the check made when a job is queued reads as the one who queues it ---------------------------------------------------
+
+
+def queued(world, user, enqueued_by=None):
+    """The queue-time check for a task of ``user`` in the project, queued by ``enqueued_by`` (default: the task's user)."""
+    from apiserver.idp.github_check import check_submission
+
+    task = SimpleNamespace(
+        id="t1",
+        company=world.company,
+        user=user,
+        project=world.root,
+        script=SimpleNamespace(repository=URL, version_num="abc123"),
+    )
+    check_submission(task, enqueued_by)
+
+
+def test_the_queue_check_reads_as_the_user_who_queues_the_task_not_as_the_tasks_user(world):
+    from apiserver.idp.access_refused import AccessRefused
+
+    credential(world, "member-cred", "member", kind="token")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "member-cred")  # the task's user can read, the project's owner cannot
+    with pytest.raises(AccessRefused, match="no credential is assigned"):
+        queued(world, "member", enqueued_by="stranger")
+
+
+def test_the_queue_check_accepts_a_task_the_enqueuers_own_assignment_can_read(world):
+    credential(world, "member-cred", "member", kind="token")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "member-cred")  # the task's user has none: the enqueuer is the fallback
+    queued(world, "stranger", enqueued_by="member")
+
+
+def test_the_queue_check_reads_as_the_tasks_user_when_nobody_else_queues_it(world):
+    from apiserver.idp.access_refused import AccessRefused
+
+    credential(world, "member-cred", "member", kind="token")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "member-cred")
+    queued(world, "member")
+    with pytest.raises(AccessRefused):
+        queued(world, "stranger")
+
+
+def test_the_queue_check_uses_the_project_owners_assignment_whoever_queues(world):
+    credential(world, "owner-cred", "owner", kind="token")
+    repo = use(world)
+    bll.assign(world.company, "owner", repo.id, "owner-cred")
+    queued(world, "member", enqueued_by="stranger")
