@@ -648,6 +648,67 @@ def shown(world, user, repo):
     return bll.view(world.company, user, False, bll.get(world.company, repo.id))
 
 
+def test_an_assigned_credential_whose_check_failed_shows_the_row_as_not_readable_with_the_reason(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "mine")
+    world.reads = False
+    bll.check(world.company, "member", False, repo.id)
+    access = shown(world, "member", repo)["access"]
+    assert access["state"] == "unreachable" and access["readable"] is False and "not installed" in access["message"]
+    world.reads = True
+    bll.check(world.company, "member", False, repo.id)
+    access = shown(world, "member", repo)["access"]
+    assert access["state"] == "assigned" and access["readable"] is True
+    world.reads = False
+    bll.assign(world.company, "member", repo.id, "mine")  # a new assignment checks again
+    assert shown(world, "member", repo)["access"]["state"] == "unreachable"
+    world.reads = True
+    bll.assign(world.company, "member", repo.id, "mine")
+    assert shown(world, "member", repo)["access"]["state"] == "assigned"
+
+
+def test_the_failed_check_of_one_user_does_not_change_the_row_of_another(world):
+    credential(world, "mine", "member")
+    credential(world, "theirs", "owner")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "mine")
+    bll.assign(world.company, "owner", repo.id, "theirs")
+    world.reads = False
+    bll.check(world.company, "member", False, repo.id)
+    assert shown(world, "member", repo)["access"]["state"] == "unreachable"
+    assert shown(world, "owner", repo)["access"]["state"] == "assigned"
+
+
+def test_a_public_repository_stays_readable_in_the_row_when_the_assigned_credential_failed(world):
+    credential(world, "mine", "member")
+    world.private = False
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "mine")
+    world.reads = False
+    bll.check(world.company, "member", False, repo.id)
+    RepositoryCheck.objects(repository=repo.id, user="member").update(set__state="no_access", set__message="stored")
+    access = shown(world, "member", repo)["access"]
+    assert access["readable"] is True and access["state"] != "unreachable"
+
+
+def test_a_registry_row_keeps_what_everybody_sees_when_the_users_check_failed(world):
+    credential(world, "mine", "member")
+    repo = use(world, role="registry")
+    bll.assign(world.company, "member", repo.id, "mine", is_admin=False)
+    RepositoryCheck.objects(repository=repo.id, user="member").update(set__state="no_access", set__message="stored")
+    assert shown(world, "member", repo)["access"]["state"] == "assigned"
+
+
+def test_an_assigned_credential_with_no_stored_check_still_shows_the_row_as_assigned(world):
+    credential(world, "mine", "member")
+    repo = use(world)
+    bll.assign(world.company, "member", repo.id, "mine")
+    RepositoryCheck.objects(repository=repo.id).delete()
+    access = shown(world, "member", repo)["access"]
+    assert access["state"] == "assigned" and access["readable"] is True
+
+
 def test_checking_stores_what_it_found(world):
     credential(world, "mine", "member")
     repo = use(world)
