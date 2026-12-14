@@ -244,6 +244,73 @@ def test_a_missing_project_stops_the_import_and_creates_nothing(world):
     assert Datachunk.objects(company=COMPANY, task__ne="").count() == 0
 
 
+def _project(id_, user, name="examples"):
+    Project(
+        id=id_,
+        company=COMPANY,
+        user=user,
+        name=name,
+        basename=name,
+        created=datetime.utcnow(),
+        visibility=ProjectVisibility.private,
+    ).save()
+
+
+def test_a_name_two_users_share_imports_into_the_users_own_project(world):
+    _project("proj-other", "other-user")
+    result = run_import.run_import(COMPANY, identity(), stage(world.store, run_zip()))
+    assert Task.objects(id=result["id"]).get().project == "proj-import"
+    result = run_import.run_import(COMPANY, identity("other-user"), stage(world.store, run_zip(), user="other-user"))
+    assert Task.objects(id=result["id"]).get().project == "proj-other"
+
+
+def test_a_project_id_in_the_manifest_is_accepted(world):
+    data = run_zip(**{f"{RUN}/cairnml-import.yaml": "project: proj-import\ntask: by id\n"})
+    result = run_import.run_import(COMPANY, identity(), stage(world.store, data))
+    assert Task.objects(id=result["id"]).get().project == "proj-import"
+
+
+def test_an_id_of_a_project_the_user_cannot_see_is_not_found(world):
+    _project("proj-other", "other-user")
+    data = run_zip(**{f"{RUN}/cairnml-import.yaml": "project: proj-other\ntask: not mine\n"})
+    with pytest.raises(errors.bad_request.InvalidId):
+        run_import.run_import(COMPANY, identity(), stage(world.store, data))
+    assert Task.objects(company=COMPANY).count() == 0
+
+
+def test_a_name_that_two_own_projects_share_names_their_ids(world):
+    _project("proj-second", OWNER)
+    with pytest.raises(errors.bad_request.ValidationError) as caught:
+        run_import.run_import(COMPANY, identity(), stage(world.store, run_zip()))
+    message = str(caught.value)
+    assert "proj-import" in message and "proj-second" in message
+    assert Task.objects(company=COMPANY).count() == 0
+
+
+def test_another_users_only_project_of_that_name_is_still_refused(world):
+    Project.objects(id="proj-import").delete()
+    _project("proj-other", "other-user")
+    with pytest.raises(errors.bad_request.InvalidId):
+        run_import.run_import(COMPANY, identity(), stage(world.store, run_zip()))
+    assert Task.objects(company=COMPANY).count() == 0
+
+
+def test_a_project_the_user_can_read_but_not_write_is_refused_by_the_write_check(world):
+    Project.objects(id="proj-import").delete()
+    Project(
+        id="proj-public",
+        company=COMPANY,
+        user="other-user",
+        name="examples",
+        basename="examples",
+        created=datetime.utcnow(),
+        visibility=ProjectVisibility.public,
+    ).save()
+    with pytest.raises(errors.forbidden.NoWritePermission):
+        run_import.run_import(COMPANY, identity(), stage(world.store, run_zip()))
+    assert Task.objects(company=COMPANY).count() == 0
+
+
 def test_a_failed_scalar_write_leaves_no_task_and_no_file_and_keeps_the_upload(world):
     world.events.errors_count = 1
     chunk_id = stage(world.store, run_zip())
