@@ -123,6 +123,27 @@ docker compose start
   `sudo chown "$USER" "$HOME/cairnml-state-$(date +%F).tar.gz"`.
 - Keep the backups for as long as you might need to go back to them, and take one before each upgrade.
 
+## Export
+
+The export is a human-readable archive: the projects, runs, metrics, plots, files, models and datasets of the server, as
+plain folders and text files. It needs no CairnML to read. The Backup above is the restore path; the export is not, and
+it cannot restore a server.
+
+```bash
+deploy/scripts/export.sh ~/cairnml-export-$(date +%F).tar.gz       # the archive, one file
+deploy/scripts/export.sh --plan ~/cairnml-export.tar.gz            # counts and size only; writes nothing
+deploy/scripts/export.sh --with-audit ~/cairnml-export.tar.gz      # also the audit log
+deploy/scripts/export.sh --company <id> ~/cairnml-export.tar.gz    # only when the stack has more than one company
+```
+
+- It runs on the live stack, in the `apiserver` container. Nothing is stopped, and no data is changed.
+- It needs free space on the target disk of about the size `--plan` prints plus 10%. It refuses to start when there is
+  less, and it refuses a target file that already exists.
+- The archive is one `.tar.gz` file. Each distinct file is stored once inside it, and the places that use it are links.
+- Secrets are never in the archive: no passwords, API keys or credential secrets, and no private keys.
+- The `README.md` inside the archive explains every file and folder of it, and how to check it with `sha256sum -c
+  SHA256SUMS`.
+
 ## Restore
 
 Restore onto the same server version the backup was taken from. To upgrade, restore first and upgrade afterwards.

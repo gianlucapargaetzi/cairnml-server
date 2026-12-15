@@ -11,7 +11,7 @@ DASHBOARD = re.compile(r"/dashboard")
 # The "What's new" dialog opens for a user with release notes they have not seen, a second after the user and their
 # preferences are loaded (web app, changes.service.ts, debounceTime(1000)), and its backdrop covers the page until it
 # is closed. A user who has closed it once does not get it again, so it is waited for, not expected.
-WHATS_NEW = "mat-dialog-container:has-text(\"What's new\")"
+WHATS_NEW = 'mat-dialog-container:has-text("What\'s new")'
 WHATS_NEW_WAIT_MS = 4_000
 
 
