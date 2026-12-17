@@ -104,7 +104,7 @@ def task_projects(people):
 def make_queue(people, tmp_path):
     """Makes a queue the way a user does: the owner enrols an agent on a machine of its own, and the queue is the one that
     agent serves. Queues come only from agent enrolment and are not deleted by hand, so the agents are revoked afterwards
-    (which leaves the queues in place, as the server does)."""
+    (the server removes the queue of a revoked agent with it)."""
     enrolled = []
 
     def make(label: str) -> str:
