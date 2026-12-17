@@ -16,7 +16,7 @@ from apiserver.apimodels.devices import (
     RevokeRequest,
 )
 from apiserver.bll import git_access
-from apiserver.bll.queue.agent_queue import allocate_agent_queue
+from apiserver.bll.queue.agent_queue import allocate_agent_queue, release_agent_queue
 from apiserver.config_repo import config
 from apiserver.database.model.auth import Role, AuthUser
 from apiserver.database.model.device import Device, DeviceKind
@@ -206,10 +206,36 @@ def revoke(call: APICall, _company, request: RevokeRequest):
         raise errors.bad_request.InvalidId("no such device")
     if device.user != identity.user and identity.role not in ADMIN_ROLES:
         raise errors.forbidden.RoleNotAllowed("only the owner or an admin may revoke a device")
+    was_revoked = device.revoked
     device.revoked = True
     device.save()
     audit(identity.user, "device.revoked", ip=client_address(call), company=device.company, device=device.id)
+    if not was_revoked:
+        _release_agent_queue(call, device, identity.user)
     return _device_view(device, AuthUser.objects(id=device.user).first())
+
+
+def _release_agent_queue(call: APICall, device: Device, actor: str) -> None:
+    """The queue of the revoked agent goes with it. The revocation stands whatever happens here: a failure is logged and
+    the queue is left, as it was before queues went with their agents."""
+    try:
+        removed = release_agent_queue(device, actor)
+    except Exception:
+        log.exception("The queue %s of the revoked device %s could not be removed", device.queue, device.id)
+        return
+    if removed:
+        try:
+            audit(
+                actor,
+                "queue.removed",
+                ip=client_address(call),
+                company=device.company,
+                device=device.id,
+                queue=device.queue,
+                reason="agent revoked",
+            )
+        except Exception:
+            log.exception("The removal of the queue %s of the revoked device %s was not audited", device.queue, device.id)
 
 
 @endpoint("devices.reassign", request_data_model=ReassignRequest)

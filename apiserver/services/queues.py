@@ -169,8 +169,10 @@ def update(call: APICall, company_id, request: UpdateRequest):
 @endpoint("queues.delete")
 def delete(call: APICall, company_id, request: DeleteRequest):
     QueueAccessBLL.assert_can_manage(call.identity, company_id, request.queue)
-    # a queue goes with its agent: revoking the agent removes nothing here, and queues are not deleted by hand
-    raise errors.bad_request.ValidationError("queues are not deleted by hand: revoke the agent of the machine instead")
+    # a queue goes with its agent (bll/queue/agent_queue.release_agent_queue), and queues are not deleted by hand
+    raise errors.bad_request.ValidationError(
+        "queues are not deleted by hand: a queue is removed when its agent is revoked (cairnml devices revoke)"
+    )
 
 
 def _set_public_share(company_id: str, actor: str, queue_id: str, public: bool) -> None:

@@ -9,7 +9,7 @@ from apiserver import database
 from apiserver.database.model.task.task import Task, TaskStatus
 from apiserver.es_factory import es_factory
 from apiserver.apierrors import errors
-from apiserver.bll.access import record_grant, refuse_inactive
+from apiserver.bll.access import drop_resource_shares, record_grant, refuse_inactive
 from apiserver.bll.project.access import ProjectAccessBLL
 from apiserver.bll.queue.queue_metrics import QueueMetrics
 from apiserver.bll.workers import WorkerBLL
@@ -186,6 +186,40 @@ class QueueBLL(object):
             except Exception as ex:
                 log.error(f"Failed updating task {task_id} status on removal from queue: {queue_id}, {str(ex)}")
 
+        return tasks
+
+    def remove_queue(self, company_id: str, user_id: str, queue_id: str, reason: str) -> Sequence[str]:
+        """
+        Removes the queue. The tasks waiting in it leave it as in any other removal from a queue (back to the status
+        they had before they were enqueued, else created), and every share of the queue goes with it. A task that is
+        enqueued while the queue is removed is not lost: the queue then stays, with that task in it.
+        The steps run in this order, so that a failure leaves the queue and its tasks consistent: the tasks leave, the
+        entries are taken out of the queue, its shares are dropped, and the queue is deleted only if it has no entry.
+        :raise RuntimeError: if a task is still waiting in the queue after the tasks were taken out, or one was
+        enqueued meanwhile
+        :return: the ids of the tasks that left the queue
+        """
+        queue = Queue.objects(company=company_id, id=queue_id).first()
+        if queue is None:
+            return []
+        entries = list(queue.entries)
+        tasks = []
+        if entries:
+            tasks = list(
+                self._update_task_status_on_removal_from_queue(
+                    company_id=company_id,
+                    user_id=user_id,
+                    task_ids={item.task for item in entries},
+                    queue_id=queue_id,
+                    reason=reason,
+                )
+            )
+            if Task.objects(company=company_id, execution__queue=queue_id, status=TaskStatus.queued).first() is not None:
+                raise RuntimeError(f"tasks are still waiting in the queue {queue_id}")
+            Queue.objects(company=company_id, id=queue_id).update_one(pull_all__entries=entries)
+        drop_resource_shares(company_id, "queue", queue_id, actor=user_id)
+        if not Queue.objects(company=company_id, id=queue_id, entries__size=0).delete():
+            raise RuntimeError(f"a task was enqueued while the queue {queue_id} was removed: the queue stays")
         return tasks
 
     def get_all(
