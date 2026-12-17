@@ -181,7 +181,7 @@ def test_task_folder_lists_its_experiments(runs, signed_in_page):
 
 
 def test_single_click_selects_and_double_click_opens_a_project(runs, project, signed_in_page):
-    """docs/e2e_testing/E2E.md: a single click on a project does not navigate; a double click opens its project dashboard.
+    """docs/e2e_testing/E2E_TESTS.md: a single click on a project does not navigate; a double click opens its project dashboard.
 
     Expect: a single click keeps the dashboard, and a double click opens the project.
     """
@@ -191,6 +191,10 @@ def test_single_click_selects_and_double_click_opens_a_project(runs, project, si
     card.click()
     time.sleep(1)  # the negative check: a single click must not navigate, so there is nothing to wait for
     assert "/dashboard" in signed_in_page.url, "a single click must not navigate"
+    backdrop = signed_in_page.locator(".cdk-overlay-backdrop-showing")
+    assert backdrop.count() == 0, (
+        f"a dialog covers the page after the single click: {signed_in_page.locator('.cdk-overlay-container').inner_text()!r}"
+    )
     card.dblclick()
     signed_in_page.wait_for_url(re.compile(rf"/projects/{runs['project_id']}"), timeout=CHECK_TIMEOUT_MS)
 
